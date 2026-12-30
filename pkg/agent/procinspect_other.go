@@ -61,3 +61,13 @@ func (procfsProcessInspector) Executables(pid int) ([]string, error) {
 	}
 	return out, nil
 }
+
+// Arguments returns up to count fields of /proc/<pid>/cmdline.
+func (procfsProcessInspector) Arguments(pid, count int) ([]string, error) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return nil, err
+	}
+	args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+	return args[:min(len(args), count)], nil
+}

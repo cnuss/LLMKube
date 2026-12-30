@@ -50,6 +50,19 @@ func (darwinProcessInspector) Executables(pid int) ([]string, error) {
 	return out, nil
 }
 
+// Arguments returns up to count argv strings from kern.procargs2.
+func (darwinProcessInspector) Arguments(pid, count int) ([]string, error) {
+	buf, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil {
+		return nil, fmt.Errorf("read kern.procargs2.%d: %w", pid, err)
+	}
+	raw, err := parseProcargs2(buf, count)
+	if err != nil {
+		return nil, fmt.Errorf("kern.procargs2 for PID %d: %w", pid, err)
+	}
+	return raw[1:], nil
+}
+
 // procargsAlign is the alignment of argv after the exec path in
 // kern.procargs2: the kernel pads the exec path to the pointer size of the
 // process, 8 bytes on every macOS the agent runs on.

@@ -45,6 +45,9 @@ type SpawnedProcess struct {
 	// MetalRuntime is the engine of a MetalRuntime child; nil for every
 	// built-in runtime.
 	MetalRuntime *metalRuntimeEngine
+	// Executor is inferencev1alpha1.ExecutorVZ for a VM engine, "" for a
+	// native one.
+	Executor string
 }
 
 // engineRecord is the on-disk record of one engine the agent started, read by
@@ -82,6 +85,11 @@ type engineRecord struct {
 	// that adopts it restores the Hailo device's owner. Nil in a record
 	// written before the field existed.
 	Hailo *bool `json:"hailo,omitempty"`
+	// Executor is the service's spec.executor at spawn time, so an agent
+	// that adopts a VM engine stops it and counts its guest memory as a VM.
+	// Empty for a native engine and in a record written before the field
+	// existed (adoptedExecutor).
+	Executor string `json:"executor,omitempty"`
 }
 
 // executablePaths are the paths the engine was recorded under, resolved and
@@ -123,6 +131,7 @@ func (s *engineRecordStore) WriteProvisional(namespace, name, runtime string, sp
 		Namespace: namespace, Name: name, State: engineRecordProvisional, PID: sp.PID, PGID: sp.PGID,
 		StartToken: tok, Executable: sp.Executable, LaunchPath: sp.LaunchPath, Port: sp.Port, Runtime: runtime,
 		ModelPath: sp.ModelPath, LogPath: sp.LogPath, BindHost: sp.BindHost, MetalRuntime: sp.MetalRuntime,
+		Executor: sp.Executor,
 	})
 }
 
@@ -142,7 +151,7 @@ func (s *engineRecordStore) WriteRunning(p *ManagedProcess) error {
 		Port: p.Port, Runtime: p.Runtime, MetalRuntime: p.MetalRuntime, ModelPath: p.ModelPath, ModelID: p.ModelID,
 		SpecHash: p.SpecHash, ModelWeightsDigest: p.ModelWeightsDigest, EngineImageDigest: p.EngineImageDigest,
 		Priority: p.Priority, EvictionProtection: p.EvictionProtection, StartedAt: p.StartedAt,
-		AdmittedBytes: p.AdmittedBytes, Hailo: &hailo,
+		AdmittedBytes: p.AdmittedBytes, Hailo: &hailo, Executor: p.Executor,
 	}
 	if prev, ok := s.read(p.Namespace, p.Name); ok && prev.PID == p.PID {
 		rec.Executable, rec.LaunchPath = prev.Executable, prev.LaunchPath

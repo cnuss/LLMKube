@@ -28,6 +28,7 @@ import (
 type adoptInspector struct {
 	tokens map[int]string
 	exes   map[int]string
+	argv   map[int][]string
 }
 
 func (a adoptInspector) StartToken(pid int) (string, error) {
@@ -40,6 +41,13 @@ func (a adoptInspector) StartToken(pid int) (string, error) {
 func (a adoptInspector) Executables(pid int) ([]string, error) {
 	if e, ok := a.exes[pid]; ok {
 		return []string{e}, nil
+	}
+	return nil, fmt.Errorf("no process %d", pid)
+}
+
+func (a adoptInspector) Arguments(pid, count int) ([]string, error) {
+	if argv, ok := a.argv[pid]; ok {
+		return argv[:min(len(argv), count)], nil
 	}
 	return nil, fmt.Errorf("no process %d", pid)
 }

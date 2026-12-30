@@ -42,7 +42,7 @@ type MemoryStats struct {
 	TotalFootprint   uint64
 	// UnattributedVMs names VM engines whose guest memory could not be
 	// found: their ProcessFootprint and TotalFootprint hold the VM process
-	// alone.
+	// alone, or nothing when the VM process could not be measured either.
 	UnattributedVMs []string
 	PressureLevel   MemoryPressureLevel
 }
@@ -162,6 +162,9 @@ func (w *MemoryWatchdog) sample() {
 		if footprintErr != nil {
 			w.logger.Debugw("watchdog: failed to get process footprint",
 				"name", p.Name, "pid", p.PID, "error", footprintErr)
+			if p.VM {
+				stats.UnattributedVMs = append(stats.UnattributedVMs, p.Name)
+			}
 			continue
 		}
 		if p.VM {

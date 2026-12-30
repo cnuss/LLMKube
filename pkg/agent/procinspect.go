@@ -21,6 +21,14 @@ type processInspector interface {
 	Executables(pid int) ([]string, error)
 }
 
+// processArgumentsInspector is a processInspector that can read a process's
+// command line.
+type processArgumentsInspector interface {
+	// Arguments returns up to count of the process's argv strings, from
+	// argv[0].
+	Arguments(pid, count int) ([]string, error)
+}
+
 // executableMatches reports whether any recorded path is one of the running
 // program's candidate paths. An empty recorded path never matches.
 func executableMatches(candidates []string, recorded ...string) bool {

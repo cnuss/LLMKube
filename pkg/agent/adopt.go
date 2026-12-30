@@ -3,6 +3,9 @@ package agent
 import (
 	"context"
 	"errors"
+
+	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
+	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 // Outcomes of evaluating one engine record at startup, the result label of
@@ -243,6 +246,25 @@ func (a *MetalAgent) serving(ctx context.Context, rec engineRecord) bool {
 	return err == nil && ok
 }
 
+// adoptedExecutor is the spec.executor an adopted engine was started under:
+// its record's, or, for a record written before records carried it,
+// inferencev1alpha1.ExecutorVZ when the engine runs the agent's vm
+// subcommand (argv[1] is vm.Command), which only a VM engine does.
+func (a *MetalAgent) adoptedExecutor(rec engineRecord) string {
+	if rec.Executor != "" || rec.PID <= 0 {
+		return rec.Executor
+	}
+	inspector, ok := a.inspect.(processArgumentsInspector)
+	if !ok {
+		return ""
+	}
+	argv, err := inspector.Arguments(rec.PID, 2)
+	if err != nil || len(argv) < 2 || argv[1] != vm.Command {
+		return ""
+	}
+	return inferencev1alpha1.ExecutorVZ
+}
+
 // storeAdopted inserts the ManagedProcess of an adopted engine with every
 // recorded field. An engine that serves a hailo:// source owns the Hailo
 // device again, unless an engine adopted before it already does.
@@ -255,7 +277,7 @@ func (a *MetalAgent) storeAdopted(rec engineRecord, healthy, hailo bool) {
 		SpecHash: rec.SpecHash, ModelWeightsDigest: rec.ModelWeightsDigest, Priority: rec.Priority,
 		EvictionProtection: rec.EvictionProtection, Runtime: rec.Runtime, MetalRuntime: rec.MetalRuntime,
 		AdmittedBytes: rec.AdmittedBytes, Adopted: true, EngineImageDigest: rec.EngineImageDigest,
-		logPath: rec.LogPath, Hailo: hailo,
+		logPath: rec.LogPath, Hailo: hailo, Executor: a.adoptedExecutor(rec),
 	}
 	if hailo && a.hailoOwner == "" {
 		a.hailoOwner = key

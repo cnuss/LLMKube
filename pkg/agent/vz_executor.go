@@ -18,8 +18,11 @@ package agent
 
 import (
 	"fmt"
+	"math/bits"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -58,8 +61,9 @@ type VMEngineSpec struct {
 	// MetalGPU attaches the Mac's Metal GPU to the VM.
 	MetalGPU bool
 	// Args renders the container's args for the model file's path inside
-	// the VM; warnings name spec fields its extraArgs override.
-	Args func(guestModelPath, guestMmprojPath string) (args []string, warnings []error)
+	// the VM and the shape its GGUF header gives (attentionShape{} when it
+	// gives none); warnings name spec fields its extraArgs override.
+	Args func(guestModelPath, guestMmprojPath string, modelShape attentionShape) (args []string, warnings []error)
 }
 
 // vzExecutorRefusal returns why this agent cannot run the service in a VM,
@@ -81,7 +85,8 @@ func (a *MetalAgent) vzExecutorRefusal(runtime string) string {
 // what differ from the service's Pod: the model file's directory is mounted
 // read-only at enginecontainer.VMModelGuestDir, the vm subcommand relays the
 // engine's TCP port to the guest socket, and the GPU is the VM's virtio-gpu
-// device.
+// device. The load mode and llama-server's prompt cache and context
+// checkpoint limits are the VM's own (appendVMPromptMemoryArgs).
 func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 	model *inferencev1alpha1.Model) (*VMEngineSpec, error) {
 	cpus, memoryBytes, err := vmGuestResources(isvc)
@@ -106,7 +111,7 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 		CPUs:      cpus,
 		MemoryMiB: int(memoryBytes >> 20),
 		MetalGPU:  metalGPU,
-		Args: func(guestModelPath, guestMmprojPath string) ([]string, []error) {
+		Args: func(guestModelPath, guestMmprojPath string, modelShape attentionShape) ([]string, []error) {
 			gpu := enginecontainer.GPU{Present: metalGPU, Count: 1}
 			args, warnings := enginecontainer.LlamaCppArgs(isvc, model, guestModelPath, "", guestMmprojPath, gpu,
 				enginecontainer.Listener{UnixSocketPath: enginecontainer.VMGuestSocketPath})
@@ -114,9 +119,141 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 			if !hasLoadModeExtraArg(args) {
 				args = append(args, "--load-mode", vmLoadMode)
 			}
+			args = appendVMPromptMemoryArgs(args, isvc, memoryBytes, metalGPU, modelShape)
 			return args, warnings
 		},
 	}, nil
+}
+
+// vmGuestReservedBytes is the guest memory a VM engine's prompt cache and
+// context checkpoints are not given: the guest kernel's, and the engine's
+// heap beyond the buffers vmPromptMemoryBytes counts.
+const vmGuestReservedBytes = 512 << 20
+
+// llamaServerDefaultCtxCheckpoints is llama-server's --ctx-checkpoints when
+// none is given (common/common.h n_ctx_checkpoints, llama.cpp b11854).
+const llamaServerDefaultCtxCheckpoints = 32
+
+// appendVMPromptMemoryArgs bounds what a chat engine's llama-server keeps in
+// the guest's memory beyond its loaded model, which llama.cpp does not size
+// to the memory it has: the host-RAM prompt cache, --cache-ram MiB (8192 by
+// default), and up to --ctx-checkpoints context checkpoints per slot (32 by
+// default), each a copy of a hybrid model's recurrent state, outside the
+// cache's limit. Both live in the guest under API Remoting, and a guest that
+// fills is killed by its OOM killer. The checkpoints get at most half of
+// vmPromptMemoryBytes, the cache the rest. A flag already in args (extraArgs)
+// or its LLAMA_ARG_ variable in spec.env is kept, and the checkpoints it sets
+// are charged; --ctx-checkpoints is added only for a model with recurrent
+// state, the only checkpoint size the header gives. Embedding and rerank
+// services keep the --cache-ram 0 of their mode and make no checkpoints.
+func appendVMPromptMemoryArgs(args []string, isvc *inferencev1alpha1.InferenceService,
+	guestMemoryBytes uint64, metalGPU bool, modelShape attentionShape) []string {
+	if isvc.Spec.Mode == inferencev1alpha1.ServingModeEmbedding || isvc.Spec.Mode == inferencev1alpha1.ServingModeRerank {
+		return args
+	}
+	promptMemoryBytes := vmPromptMemoryBytes(args, guestMemoryBytes, metalGPU, modelShape)
+	slots := uint64(llamaServerAutoSlots)
+	if value, ok := llamaArgValue(args, "--parallel", "-np"); ok {
+		if parsed, err := strconv.ParseUint(value, 10, 32); err == nil && parsed > 0 {
+			slots = parsed
+		}
+	}
+
+	checkpointBytes := modelShape.RecurrentStatePerSeq
+	checkpointsValue, checkpointsSet := llamaArgValue(args, "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints")
+	if !checkpointsSet {
+		checkpointsValue, checkpointsSet = envVarValue(isvc, "LLAMA_ARG_CTX_CHECKPOINTS")
+	}
+	var checkpoints uint64
+	switch {
+	case checkpointBytes == 0:
+	case checkpointsSet:
+		checkpoints = llamaServerDefaultCtxCheckpoints
+		if parsed, err := strconv.ParseUint(checkpointsValue, 10, 32); err == nil {
+			checkpoints = parsed
+		}
+	default:
+		if overflow, slotCheckpointBytes := bits.Mul64(slots, checkpointBytes); overflow == 0 {
+			checkpoints = min(llamaServerDefaultCtxCheckpoints, promptMemoryBytes/2/slotCheckpointBytes)
+		}
+		args = append(args, "--ctx-checkpoints", strconv.FormatUint(checkpoints, 10))
+	}
+
+	if _, cacheSet := envVarValue(isvc, "LLAMA_ARG_CACHE_RAM"); cacheSet ||
+		enginecontainer.HasFlag(args, "--cache-ram", "-cram") {
+		return args
+	}
+	var cacheBytes uint64
+	if overflow, checkpointsTotal := bits.Mul64(slots*checkpoints, checkpointBytes); overflow == 0 &&
+		checkpointsTotal < promptMemoryBytes {
+		cacheBytes = promptMemoryBytes - checkpointsTotal
+	}
+	return append(args, "--cache-ram", strconv.FormatUint(cacheBytes>>20, 10))
+}
+
+// vmPromptMemoryBytes is the guest memory a VM engine's prompt cache and
+// context checkpoints may fill: guestMemoryBytes less the token embeddings,
+// which llama.cpp keeps on the CPU as its input layer and API Remoting, with
+// no host buffer type, leaves in the guest; the estimate's
+// engineOverheadBytes for the CPU compute buffers and logits; and
+// vmGuestReservedBytes. It is 0 when the header gave no token embeddings, and
+// when the engine keeps weights or its KV cache on the guest's CPU, which
+// this does not size.
+func vmPromptMemoryBytes(args []string, guestMemoryBytes uint64, metalGPU bool, modelShape attentionShape) uint64 {
+	if modelShape.TokenEmbeddingBytes == 0 || !metalGPU || vmEngineKeepsModelOnCPU(args, modelShape) {
+		return 0
+	}
+	guestBuffersBytes := modelShape.TokenEmbeddingBytes + engineOverheadBytes + vmGuestReservedBytes
+	if guestBuffersBytes < modelShape.TokenEmbeddingBytes || guestBuffersBytes >= guestMemoryBytes {
+		return 0
+	}
+	return guestMemoryBytes - guestBuffersBytes
+}
+
+// vmEngineKeepsModelOnCPU reports whether args keep weights other than the
+// token embeddings, or the KV cache, on the CPU: MoE experts or tensor
+// overrides, no KV offload, or --n-gpu-layers at most the block count, which
+// leaves the first layer there (llama.cpp offloads block_count + 1 layers,
+// the output layer first; src/llama-model.cpp i_gpu_start).
+func vmEngineKeepsModelOnCPU(args []string, modelShape attentionShape) bool {
+	if enginecontainer.HasFlag(args, "--cpu-moe", "-cmoe", "--n-cpu-moe", "-ncmoe",
+		"--override-tensor", "-ot", "--no-kv-offload", "-nkvo") {
+		return true
+	}
+	value, ok := llamaArgValue(args, "--n-gpu-layers", "-ngl", "--gpu-layers")
+	if !ok {
+		return false
+	}
+	layers, err := strconv.ParseInt(value, 10, 64)
+	return err == nil && layers >= 0 && uint64(layers) <= modelShape.LayerCount
+}
+
+// llamaArgValue is the value of the last of names in args, as "--flag value"
+// or "--flag=value": the one llama.cpp's parser keeps.
+func llamaArgValue(args []string, names ...string) (string, bool) {
+	value, found := "", false
+	for i, arg := range args {
+		for _, name := range names {
+			switch {
+			case arg == name && i+1 < len(args):
+				value, found = args[i+1], true
+			case strings.HasPrefix(arg, name+"="):
+				value, found = strings.TrimPrefix(arg, name+"="), true
+			}
+		}
+	}
+	return value, found
+}
+
+// envVarValue is the value spec.env sets for the variable name.
+func envVarValue(isvc *inferencev1alpha1.InferenceService, name string) (string, bool) {
+	value, found := "", false
+	for _, e := range isvc.Spec.Env {
+		if e.Name == name {
+			value, found = e.Value, true
+		}
+	}
+	return value, found
 }
 
 // vmGuestResources is the VM's CPU count and memory: spec.resources.cpu

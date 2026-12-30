@@ -51,6 +51,11 @@ type attentionShape struct {
 	// controller wrote, which recorded no layout.
 	KVHeadLayers         uint64
 	RecurrentStatePerSeq uint64
+
+	// TokenEmbeddingBytes is the size of the token embeddings tensor
+	// (gguf.TokenEmbeddingTensorName), which only a header's tensor index
+	// gives; 0 for a status.
+	TokenEmbeddingBytes uint64
 }
 
 // known reports whether the shape can size a KV cache at all: without a
@@ -96,6 +101,7 @@ func shapeFromParsed(f *gguf.GGUFFile) attentionShape {
 		ValueLength:   f.ValueLength(),
 	}
 	s.KVHeadLayers, s.RecurrentStatePerSeq = gguf.KVLayout(f)
+	s.TokenEmbeddingBytes, _ = f.TensorDataBytes(gguf.TokenEmbeddingTensorName)
 	return s
 }
 
