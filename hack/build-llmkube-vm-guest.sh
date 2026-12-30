@@ -15,7 +15,8 @@
 #   hack/build-llmkube-vm-guest.sh apir-host <output dir>
 #       The host half of llama.cpp's API Remoting for upstream llama.cpp
 #       images: libggml-base, libggml-metal and libggml-virtgpu-backend,
-#       darwin/arm64 dylibs at enginecontainer.LlamaCppRevision, which the
+#       darwin/arm64 dylibs at enginecontainer.LlamaCppRevision with
+#       pkg/vm/guest/apir/*.patch, which the
 #       Metal GPU device loads. Runs on macOS with cmake and Xcode's command
 #       line tools.
 #   hack/build-llmkube-vm-guest.sh apir-guest <output dir>
@@ -64,6 +65,15 @@ print_build_record() {
   printf '{"version":"%s","revision":"%s"}\n' "$(go_constant LlamaCppBuild)" "$(go_constant LlamaCppRevision)"
 }
 
+# apply_apir_patches applies pkg/vm/guest/apir/*.patch to the llama.cpp
+# checkout in dir: both halves build from the same patched tree.
+apply_apir_patches() {
+  local patch
+  for patch in "$guest"/apir/*.patch; do
+    git -C "$1" apply "$patch"
+  done
+}
+
 # write_build_record writes llama-cpp-build.json into dir.
 write_build_record() {
   print_build_record > "$1/llama-cpp-build.json"
@@ -83,6 +93,7 @@ build_apir_host() {
   work="$(mktemp -d "${TMPDIR:-/tmp}/llmkube-vm-apir-host.XXXXXX")"
   trap 'rm -rf "$work"' RETURN
   fetch_llama_cpp "$work/llama.cpp" "$(go_constant LlamaCppRevision)"
+  apply_apir_patches "$work/llama.cpp"
   # libggml-metal and libggml-virtgpu-backend find libggml-base beside
   # them; GGML_VIRTGPU_BACKEND=ONLY skips the guest half, which needs libdrm.
   cmake -S "$work/llama.cpp" -B "$work/build" "${apir_cmake_flags[@]}" \
@@ -104,9 +115,7 @@ build_apir_guest() {
   work="$(mktemp -d "${TMPDIR:-/tmp}/llmkube-vm-apir-guest.XXXXXX")"
   trap 'rm -rf "$work"' RETURN
   fetch_llama_cpp "$work/llama.cpp" "$(go_constant LlamaCppRevision)"
-  for patch in "$guest"/apir/*.patch; do
-    git -C "$work/llama.cpp" apply "$patch"
-  done
+  apply_apir_patches "$work/llama.cpp"
   rm -rf "$output"
   mkdir -p "$output"
   out_dir="$(cd "$output" && pwd)"
