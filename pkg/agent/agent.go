@@ -432,7 +432,7 @@ type MetalAgent struct {
 	pressureBlocked map[string]evictedService
 	// pressureRestarting holds evicted services whose restart is queued
 	// (queueRestart), until their engine is running or the restart is
-	// cancelled. Their RSS stays reserved against the headroom meanwhile.
+	// cancelled. Their footprint stays reserved against the headroom meanwhile.
 	pressureRestarting map[string]evictedService
 	// evictionBackoff is the restart backoff of services restarted after an
 	// eviction (see nextEvictedRestartLocked).

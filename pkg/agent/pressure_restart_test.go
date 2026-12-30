@@ -49,18 +49,18 @@ func returnToNormal(a *MetalAgent) {
 // available. It only queues restarts; runDueRestarts starts them.
 func normalSample(a *MetalAgent, availGiB uint64) {
 	a.handleMemoryPressure(context.Background(), MemoryPressureNormal, MemoryStats{
-		TotalMemory: 100 << 30, AvailableMemory: availGiB << 30, TotalRSS: 40 << 30,
+		TotalMemory: 100 << 30, AvailableMemory: availGiB << 30, TotalFootprint: 40 << 30,
 	})
 }
 
-// blockEvicted marks keys as evicted under Critical pressure with rssGiB of
-// resident memory each, the state handleMemoryPressure's eviction path
+// blockEvicted marks keys as evicted under Critical pressure with a
+// footprint of footprintGiB each, the state handleMemoryPressure's eviction path
 // leaves behind.
-func blockEvicted(a *MetalAgent, rssGiB uint64, keys ...string) {
+func blockEvicted(a *MetalAgent, footprintGiB uint64, keys ...string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, key := range keys {
-		a.pressureBlocked[key] = evictedService{rss: rssGiB << 30}
+		a.pressureBlocked[key] = evictedService{footprint: footprintGiB << 30}
 	}
 	a.lastPressureLevel = MemoryPressureCritical
 }
@@ -138,7 +138,7 @@ func TestHandleMemoryPressure_KilledEvictionBlocksRespawnUnderCritical(t *testin
 	a, ex, rec := refusalFixture(t, MetalAgentConfig{EvictionEnabled: true},
 		refusalISVC("svc-a"), refusalISVC("svc-b"))
 	ex.stopErr = &KilledAfterGraceError{PID: 4242}
-	// Same priority, no watchdog RSS: the tie-break picks the older process.
+	// Same priority, no watchdog footprint: the tie-break picks the older process.
 	a.processes["default/svc-a"] = &ManagedProcess{
 		Name: "svc-a", Namespace: "default", ModelPath: "/m.gguf",
 		PID: 4242, StartedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -149,7 +149,7 @@ func TestHandleMemoryPressure_KilledEvictionBlocksRespawnUnderCritical(t *testin
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 80 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
 	})
 	if !a.isPressureBlocked("default/svc-a") {
 		t.Fatal("a completed eviction (SIGKILL after grace) must keep the pressure block")
@@ -210,7 +210,7 @@ func TestHandleMemoryPressure_NormalRestartsEvictedService(t *testing.T) {
 	}
 
 	a.handleMemoryPressure(ctx, MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 80 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
 	})
 	if !a.isPressureBlocked("default/svc-low") || ex.starts != 2 {
 		t.Fatalf("setup: svc-low not evicted (blocked=%v, starts=%d)",
@@ -271,7 +271,7 @@ func TestHandleMemoryPressure_NormalLeavesGoneEvictedServicesDown(t *testing.T) 
 // TestHandleMemoryPressure_QueuedRestartOfGoneServiceNeverStarts covers a
 // service deleted, or scaled to zero, after its restart was queued but before
 // the event loop ran it: it is not started, the stop is applied, and the next
-// Normal sample releases the RSS it held reserved.
+// Normal sample releases the footprint it held reserved.
 func TestHandleMemoryPressure_QueuedRestartOfGoneServiceNeverStarts(t *testing.T) {
 	a, ex, _ := refusalFixture(t, MetalAgentConfig{},
 		refusalISVC("svc-del"), refusalISVC("svc-zero"), refusalModel())
@@ -316,7 +316,7 @@ func TestHandleMemoryPressure_QueuedRestartOfGoneServiceNeverStarts(t *testing.T
 	reserved := len(a.pressureRestarting)
 	a.mu.RUnlock()
 	if reserved != 0 {
-		t.Errorf("%d cancelled restart(s) still hold RSS reserved, want 0", reserved)
+		t.Errorf("%d cancelled restart(s) still hold footprint reserved, want 0", reserved)
 	}
 }
 
@@ -422,9 +422,9 @@ func TestQueueEvictedRestarts_SkipsStartingOrOwedKeys(t *testing.T) {
 // TestHandleMemoryPressure_RestartWaitsForHeadroom covers the evict and restart
 // loop admission cannot stop: admission compares one model's estimate with a
 // fraction of total memory, never with what is available. A service whose
-// eviction-time RSS would leave less than the Warning floor available stays
-// blocked, and keeps its Evicted condition, until a later Normal sample shows
-// enough room.
+// eviction-time footprint would leave less than the Warning floor available
+// stays blocked, and keeps its Evicted condition, until a later Normal sample
+// shows enough room.
 func TestHandleMemoryPressure_RestartWaitsForHeadroom(t *testing.T) {
 	a, ex := headroomFixture(t, evictedISVC("svc-a"), refusalModel())
 	ctx := context.Background()
@@ -471,9 +471,9 @@ func TestHandleMemoryPressure_RestartReservesHeadroomAcrossServices(t *testing.T
 
 // TestHandleMemoryPressure_QueuedRestartReservesHeadroom covers a later sample
 // while a restart is still queued: available memory does not show what the
-// queued service will take yet, so its RSS stays reserved and a second
-// service is not picked against it. Once the first engine runs its RSS is no
-// longer reserved.
+// queued service will take yet, so its footprint stays reserved and a second
+// service is not picked against it. Once the first engine runs its footprint
+// is no longer reserved.
 func TestHandleMemoryPressure_QueuedRestartReservesHeadroom(t *testing.T) {
 	a, ex := headroomFixture(t, evictedISVC("svc-a"), evictedISVC("svc-b"), refusalModel())
 	blockEvicted(a, 20, "default/svc-a", "default/svc-b")
@@ -484,10 +484,10 @@ func TestHandleMemoryPressure_QueuedRestartReservesHeadroom(t *testing.T) {
 
 	normalSample(a, 55) // 55 - 20 reserved - 20 = 15 GiB, under the floor
 	if !a.isPressureBlocked("default/svc-b") {
-		t.Fatal("svc-b was picked against the RSS svc-a's queued restart has reserved")
+		t.Fatal("svc-b was picked against the footprint svc-a's queued restart has reserved")
 	}
 
-	a.runDueRestarts(context.Background()) // svc-a runs; its RSS now shows in available
+	a.runDueRestarts(context.Background()) // svc-a runs; its footprint now shows in available
 	normalSample(a, 45)                    // 45 - 20 = 25 GiB
 	if a.isPressureBlocked("default/svc-b") || ex.starts != 1 {
 		t.Errorf("after svc-a started: svc-b blocked = %v, starts = %d; want false, 1",
@@ -496,7 +496,7 @@ func TestHandleMemoryPressure_QueuedRestartReservesHeadroom(t *testing.T) {
 }
 
 // TestPickRestartable pins the headroom arithmetic: services are taken in key
-// order while their summed RSS, plus what is already reserved, leaves at
+// order while their summed footprint, plus what is already reserved, leaves at
 // least floor bytes available; one that does not fit, or whose backoff has
 // not passed, is skipped, and a later one may still fit.
 func TestPickRestartable(t *testing.T) {
@@ -505,7 +505,7 @@ func TestPickRestartable(t *testing.T) {
 	later := now.Add(time.Minute)
 	tests := []struct {
 		name      string
-		blocked   map[string]uint64 // key -> RSS in GiB
+		blocked   map[string]uint64 // key -> footprint in GiB
 		waiting   string            // key whose notBefore is still ahead
 		available uint64            // GiB
 		reserved  uint64            // GiB
@@ -516,7 +516,7 @@ func TestPickRestartable(t *testing.T) {
 		{"exactly the floor", map[string]uint64{"a": 30}, "", 50, 0, []string{"a"}},
 		{"second does not fit with the first", map[string]uint64{"a": 20, "b": 20}, "", 55, 0, []string{"a"}},
 		{"smaller later one fits", map[string]uint64{"a": 40, "b": 10}, "", 45, 0, []string{"b"}},
-		{"unknown RSS reserves nothing", map[string]uint64{"a": 0}, "", 20, 0, []string{"a"}},
+		{"unknown footprint reserves nothing", map[string]uint64{"a": 0}, "", 20, 0, []string{"a"}},
 		{"more than available", map[string]uint64{"a": 90}, "", 60, 0, nil},
 		{"reserved counts", map[string]uint64{"a": 20}, "", 55, 20, nil},
 		{"backoff not passed", map[string]uint64{"a": 10, "b": 10}, "a", 55, 0, []string{"b"}},
@@ -524,8 +524,8 @@ func TestPickRestartable(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			blocked := make(map[string]evictedService, len(tt.blocked))
-			for key, rss := range tt.blocked {
-				svc := evictedService{rss: rss * gib}
+			for key, footprint := range tt.blocked {
+				svc := evictedService{footprint: footprint * gib}
 				if key == tt.waiting {
 					svc.notBefore = later
 				}
@@ -599,7 +599,8 @@ func TestHandleMemoryPressure_ReEvictionBacksOff(t *testing.T) {
 	const key = "default/svc-low"
 	evict := func() time.Duration {
 		t.Helper()
-		a.handleMemoryPressure(ctx, MemoryPressureCritical, MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30})
+		a.handleMemoryPressure(ctx, MemoryPressureCritical,
+			MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30})
 		a.mu.RLock()
 		svc, blocked := a.pressureBlocked[key]
 		a.mu.RUnlock()

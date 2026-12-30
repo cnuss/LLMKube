@@ -19,16 +19,24 @@ limitations under the License.
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/defilantech/llmkube/pkg/vm"
 )
 
-// DarwinMemoryProvider implements MemoryProvider for macOS using sysctl and vm_stat.
-type DarwinMemoryProvider struct{}
+// DarwinMemoryProvider implements MemoryProvider for macOS using sysctl,
+// vm_stat and proc_pid_rusage.
+type DarwinMemoryProvider struct {
+	// processRusage is a process's RUSAGE_INFO_V4 usage; nil is
+	// kernelProcessRusage.
+	processRusage func(pid int) (rusageInfoV4, error)
+}
 
 // TotalMemory returns the total physical memory via sysctl hw.memsize.
 func (p *DarwinMemoryProvider) TotalMemory() (uint64, error) {
@@ -112,7 +120,25 @@ func (p *DarwinMemoryProvider) WiredMemory() (uint64, error) {
 	return 0, fmt.Errorf("vm_stat: 'Pages wired down' not found")
 }
 
-// ProcessRSS returns the resident set size of a process in bytes.
+// ProcessFootprint is the process's phys_footprint, from proc_pid_rusage.
+// For another user's process, without root, it is errFootprintNotPermitted.
+func (p *DarwinMemoryProvider) ProcessFootprint(pid int) (uint64, error) {
+	processRusage := p.processRusage
+	if processRusage == nil {
+		processRusage = kernelProcessRusage
+	}
+	usage, err := processRusage(pid)
+	if errors.Is(err, unix.EPERM) {
+		return 0, fmt.Errorf("phys_footprint of pid %d: %w: %w", pid, errFootprintNotPermitted, err)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("phys_footprint of pid %d: %w", pid, err)
+	}
+	return usage.physFootprint, nil
+}
+
+// ProcessRSS returns the resident set size of a process in bytes. It leaves
+// out the process's GPU memory.
 func (p *DarwinMemoryProvider) ProcessRSS(pid int) (uint64, error) {
 	out, err := exec.Command("ps", "-o", "rss=", "-p",
 		strconv.Itoa(pid)).Output()

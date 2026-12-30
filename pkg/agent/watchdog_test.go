@@ -19,6 +19,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -43,10 +45,10 @@ func defaultTestConfig() MemoryWatchdogConfig {
 
 func TestWatchdog_NormalPressure(t *testing.T) {
 	provider := &mockMemoryProvider{
-		totalBytes:     64 * 1024 * 1024 * 1024,
-		availableBytes: 32 * 1024 * 1024 * 1024, // 50% available — normal
-		wiredBytes:     8 * 1024 * 1024 * 1024,
-		processRSS:     map[int]uint64{100: 4 * 1024 * 1024 * 1024},
+		totalBytes:       64 * 1024 * 1024 * 1024,
+		availableBytes:   32 * 1024 * 1024 * 1024, // 50% available — normal
+		wiredBytes:       8 * 1024 * 1024 * 1024,
+		processFootprint: map[int]uint64{100: 4 * 1024 * 1024 * 1024},
 	}
 
 	var mu sync.Mutex
@@ -263,12 +265,12 @@ func TestWatchdog_PressureLevels(t *testing.T) {
 	}
 }
 
-func TestWatchdog_ProcessRSSTracking(t *testing.T) {
+func TestWatchdog_ProcessFootprintTracking(t *testing.T) {
 	provider := &mockMemoryProvider{
 		totalBytes:     64 * 1024 * 1024 * 1024,
 		availableBytes: 32 * 1024 * 1024 * 1024,
 		wiredBytes:     8 * 1024 * 1024 * 1024,
-		processRSS: map[int]uint64{
+		processFootprint: map[int]uint64{
 			100: 4 * 1024 * 1024 * 1024,
 			200: 2 * 1024 * 1024 * 1024,
 		},
@@ -287,22 +289,22 @@ func TestWatchdog_ProcessRSSTracking(t *testing.T) {
 	w.sample()
 
 	// Metrics should have been set — verify via the gauge
-	rssA := processRSSBytes.WithLabelValues("model-a")
-	rssB := processRSSBytes.WithLabelValues("model-b")
+	footprintA := processFootprintBytes.WithLabelValues("model-a")
+	footprintB := processFootprintBytes.WithLabelValues("model-b")
 
 	var mA, mB dto.Metric
-	if err := rssA.Write(&mA); err != nil {
-		t.Fatalf("failed to read model-a RSS metric: %v", err)
+	if err := footprintA.Write(&mA); err != nil {
+		t.Fatalf("failed to read model-a footprint metric: %v", err)
 	}
-	if err := rssB.Write(&mB); err != nil {
-		t.Fatalf("failed to read model-b RSS metric: %v", err)
+	if err := footprintB.Write(&mB); err != nil {
+		t.Fatalf("failed to read model-b footprint metric: %v", err)
 	}
 
 	if mA.GetGauge().GetValue() != float64(4*1024*1024*1024) {
-		t.Errorf("model-a RSS = %f, want %d", mA.GetGauge().GetValue(), 4*1024*1024*1024)
+		t.Errorf("model-a footprint = %f, want %d", mA.GetGauge().GetValue(), 4*1024*1024*1024)
 	}
 	if mB.GetGauge().GetValue() != float64(2*1024*1024*1024) {
-		t.Errorf("model-b RSS = %f, want %d", mB.GetGauge().GetValue(), 2*1024*1024*1024)
+		t.Errorf("model-b footprint = %f, want %d", mB.GetGauge().GetValue(), 2*1024*1024*1024)
 	}
 }
 
@@ -371,5 +373,89 @@ func TestMemoryPressureLevel_String(t *testing.T) {
 			t.Errorf("MemoryPressureLevel(%d).String() = %q, want %q",
 				tt.level, got, tt.expected)
 		}
+	}
+}
+
+// rssFallbackMockProvider is a mockMemoryProvider whose footprintNotPermitted
+// processes are errFootprintNotPermitted and measured by processRSS instead.
+type rssFallbackMockProvider struct {
+	mockMemoryProvider
+	footprintNotPermitted map[int]bool
+	processRSS            map[int]uint64
+}
+
+func (p *rssFallbackMockProvider) ProcessFootprint(pid int) (uint64, error) {
+	if p.footprintNotPermitted[pid] {
+		return 0, fmt.Errorf("phys_footprint of pid %d: %w", pid, errFootprintNotPermitted)
+	}
+	return p.mockMemoryProvider.ProcessFootprint(pid)
+}
+
+func (p *rssFallbackMockProvider) ProcessRSS(pid int) (uint64, error) {
+	if rss, ok := p.processRSS[pid]; ok {
+		return rss, nil
+	}
+	return 0, fmt.Errorf("no RSS for pid %d", pid)
+}
+
+func (p *rssFallbackMockProvider) VMGuestProcesses(_ []int) (map[int][]int, error) {
+	return map[int][]int{20: {201}}, nil
+}
+
+// A process whose footprint the agent may not read is measured by its RSS,
+// and logged once; one with neither is left out.
+func TestWatchdog_FootprintNotPermittedFallsBackToRSS(t *testing.T) {
+	provider := &rssFallbackMockProvider{
+		mockMemoryProvider: mockMemoryProvider{
+			totalBytes: 64 << 30, availableBytes: 32 << 30,
+			processFootprint: map[int]uint64{10: 4 << 30, 20: 1 << 30},
+		},
+		footprintNotPermitted: map[int]bool{201: true, 30: true, 40: true},
+		processRSS:            map[int]uint64{201: 3 << 30, 30: 2 << 30},
+	}
+	var stats MemoryStats
+	w := NewMemoryWatchdog(provider, func() []processMemInfo {
+		return []processMemInfo{
+			{Name: "native", PID: 10},
+			{Name: "vm", PID: 20, VM: true},
+			{Name: "other-user", PID: 30},
+			{Name: "unreadable", PID: 40},
+		}
+	}, func(_ MemoryPressureLevel, s MemoryStats) { stats = s }, defaultTestConfig(), testLogger())
+	w.wantNormal = func() bool { return true }
+	w.sample()
+	w.sample()
+
+	want := map[string]uint64{"native": 4 << 30, "vm": 4 << 30, "other-user": 2 << 30}
+	if !reflect.DeepEqual(stats.ProcessFootprint, want) {
+		t.Errorf("per-engine footprint = %v, want %v", stats.ProcessFootprint, want)
+	}
+	if stats.TotalFootprint != 10<<30 {
+		t.Errorf("total footprint = %d GiB, want 10", stats.TotalFootprint>>30)
+	}
+	if len(stats.UnattributedVMs) != 0 {
+		t.Errorf("unattributed VMs = %q, want none: the service was measured by its RSS", stats.UnattributedVMs)
+	}
+	if want := map[int]bool{201: true, 30: true}; !reflect.DeepEqual(w.rssFallbackLogged, want) {
+		t.Errorf("RSS fallbacks logged = %v, want %v, each once across samples", w.rssFallbackLogged, want)
+	}
+}
+
+// A provider that cannot measure RSS leaves a process whose footprint is not
+// permitted out of the sample.
+func TestWatchdog_FootprintNotPermittedWithoutRSSProvider(t *testing.T) {
+	provider := &mockMemoryProvider{
+		totalBytes: 64 << 30, availableBytes: 32 << 30,
+		processFootprintErr: errFootprintNotPermitted,
+	}
+	var stats MemoryStats
+	w := NewMemoryWatchdog(provider, func() []processMemInfo {
+		return []processMemInfo{{Name: "other-user", PID: 30}}
+	}, func(_ MemoryPressureLevel, s MemoryStats) { stats = s }, defaultTestConfig(), testLogger())
+	w.wantNormal = func() bool { return true }
+	w.sample()
+
+	if len(stats.ProcessFootprint) != 0 || stats.TotalFootprint != 0 {
+		t.Errorf("footprint = %v (total %d), want none", stats.ProcessFootprint, stats.TotalFootprint)
 	}
 }

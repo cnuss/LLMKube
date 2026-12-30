@@ -37,7 +37,7 @@ import (
 // eviction or shutdown.
 //
 // Every service that fits is queued on the same Normal sample: the headroom
-// is summed across them, and a queued service keeps its RSS reserved until
+// is summed across them, and a queued service keeps its footprint reserved until
 // its engine runs, so later samples cannot pick against memory it is about
 // to take. The loop may start them back to back, later than they were
 // queued, so each start re-checks the pressure level (holdQueuedEvictedLocked)
@@ -49,7 +49,7 @@ import (
 //
 // A queued start that fails for another reason (a refusal, an engine that
 // does not come up) is retried on the restart queue's own backoff, and the
-// service's RSS stays reserved meanwhile.
+// service's footprint stays reserved meanwhile.
 
 // Eviction restart backoff: a service evicted again within
 // evictedRestartBackoffReset of being restarted after an eviction waits
@@ -65,10 +65,10 @@ const (
 // evictedService is what the agent remembers about a service it evicted
 // under memory pressure, while the service is blocked or its restart queued.
 type evictedService struct {
-	// rss is the process's resident memory when it was evicted: about what
-	// restarting it will take back. 0 when the watchdog had no RSS sample
-	// for it, in which case it reserves no headroom.
-	rss uint64
+	// footprint is the process's memory footprint when it was evicted:
+	// about what restarting it will take back. 0 when the watchdog had no
+	// footprint sample for it, in which case it reserves no headroom.
+	footprint uint64
 	// notBefore is the earliest time a restart may be picked (the eviction
 	// restart backoff). Zero means at once.
 	notBefore time.Time
@@ -92,9 +92,9 @@ type evictionBackoff struct {
 }
 
 // pickRestartable returns, in key order, the blocked services that may restart
-// now: past their notBefore, and with each one's eviction-time RSS, added to
-// reserved and to that of the services picked before it, leaving at least
-// floor bytes of the available memory. One that does not fit stays blocked,
+// now: past their notBefore, and with each one's eviction-time footprint,
+// added to reserved and to that of the services picked before it, leaving at
+// least floor bytes of the available memory. One that does not fit stays blocked,
 // and a smaller one after it may still fit. Admission alone cannot make this
 // call: it compares one model's estimate with a fraction of total memory and
 // never looks at what is available, so a service evicted for pressure that
@@ -109,7 +109,7 @@ func pickRestartable(
 		if now.Before(svc.notBefore) {
 			continue
 		}
-		need := reserved + svc.rss
+		need := reserved + svc.footprint
 		if need > available || available-need < floor {
 			continue
 		}
@@ -121,8 +121,8 @@ func pickRestartable(
 
 // restartFloor is the available memory a restart must leave free: the
 // watchdog's Warning threshold of total memory, so taking back the evicted
-// RSS is not expected to put the host back at Warning. Without a watchdog
-// (unit tests) there is no threshold, and the floor is 0.
+// footprint is not expected to put the host back at Warning. Without a
+// watchdog (unit tests) there is no threshold, and the floor is 0.
 func (a *MetalAgent) restartFloor(total uint64) uint64 {
 	if a.config.WatchdogConfig == nil {
 		return 0
@@ -131,7 +131,7 @@ func (a *MetalAgent) restartFloor(total uint64) uint64 {
 }
 
 // restartCandidatesLocked returns the blocked services that may restart now
-// (pickRestartable). Services whose restart is already queued keep their RSS
+// (pickRestartable). Services whose restart is already queued keep their footprint
 // reserved: available memory does not show them until their engine is up.
 // It also forgets queued restarts that were cancelled and expired backoff
 // records. The services stay blocked until queueEvictedRestarts queues them.
@@ -145,7 +145,7 @@ func (a *MetalAgent) restartCandidatesLocked(stats MemoryStats, transition bool)
 			delete(a.pressureRestarting, key)
 			continue
 		}
-		reserved += svc.rss
+		reserved += svc.footprint
 	}
 	for key, rec := range a.evictionBackoff {
 		_, blocked := a.pressureBlocked[key]
@@ -316,7 +316,7 @@ func (a *MetalAgent) nextEvictedRestartLocked(key string) time.Time {
 
 // noteEvictedRestarted runs after key's engine has started. If that was the
 // queued restart of an evicted service, it releases the service's reserved
-// RSS, records the restart for the backoff, and sets its MemoryPressure
+// footprint, records the restart for the backoff, and sets its MemoryPressure
 // condition to the current level, no longer Evicted.
 func (a *MetalAgent) noteEvictedRestarted(ctx context.Context, key string) {
 	a.mu.Lock()

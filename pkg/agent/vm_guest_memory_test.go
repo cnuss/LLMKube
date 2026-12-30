@@ -71,7 +71,7 @@ func TestWatchdogCountsVMGuestMemory(t *testing.T) {
 	provider := &vmGuestMockProvider{
 		mockMemoryProvider: mockMemoryProvider{
 			totalBytes: 16 * gibibyte, availableBytes: gibibyte, wiredBytes: 2 * gibibyte,
-			processRSS: map[int]uint64{
+			processFootprint: map[int]uint64{
 				10: gibibyte, 101: 7 * gibibyte, // the 9B's VM process and its guest
 				20: gibibyte, 102: 3 * gibibyte, // a second VM engine
 				30:  2 * gibibyte, // a native engine
@@ -95,11 +95,11 @@ func TestWatchdogCountsVMGuestMemory(t *testing.T) {
 	want := map[string]uint64{
 		"qwen-9b": 8 * gibibyte, "small-vm": 4 * gibibyte, "native": 2 * gibibyte, "lost-vm": gibibyte,
 	}
-	if !reflect.DeepEqual(stats.ProcessRSS, want) {
-		t.Errorf("per-engine RSS = %v, want %v", stats.ProcessRSS, want)
+	if !reflect.DeepEqual(stats.ProcessFootprint, want) {
+		t.Errorf("per-engine footprint = %v, want %v", stats.ProcessFootprint, want)
 	}
-	if stats.TotalRSS != 15*gibibyte {
-		t.Errorf("total RSS = %d GiB, want 15: both guests counted, Docker's not", stats.TotalRSS/gibibyte)
+	if stats.TotalFootprint != 15*gibibyte {
+		t.Errorf("total footprint = %d GiB, want 15: both guests counted, Docker's not", stats.TotalFootprint/gibibyte)
 	}
 	if !slices.Equal(stats.UnattributedVMs, []string{"lost-vm"}) {
 		t.Errorf("unattributed VMs = %q, want the one whose service was not found", stats.UnattributedVMs)

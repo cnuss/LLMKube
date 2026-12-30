@@ -34,14 +34,18 @@ One or more of:
 
    For the full picture, read the agent's own log. At Warning or above it
    logs `memory pressure detected` with `level`, `available`, `total`,
-   `wired`, and `totalRSS` fields:
+   `wired`, and `totalFootprint` fields. `totalFootprint` is the memory the
+   managed processes hold: each engine's phys_footprint on macOS, the number
+   Activity Monitor shows, which counts a Metal engine's GPU memory that RSS
+   leaves out, and its RSS on Linux. A vz engine's count includes its VM's
+   VirtualMachine service:
 
    ```bash
    grep 'memory pressure detected' ~/Library/Logs/llmkube/metal-agent.log | tail -5
    ```
 
    The level is computed from **available** memory as a fraction of total,
-   not from RSS. Lower is worse:
+   not from process footprints. Lower is worse:
 
    | Level | Condition | Default |
    |---|---|---|
@@ -50,7 +54,7 @@ One or more of:
    | Critical | below the critical threshold | `< 0.10` |
 
    Both thresholds are agent flags: `--memory-pressure-warning` (default
-   `0.20`) and `--memory-pressure-critical` (default `0.10`). `totalRSS`
+   `0.20`) and `--memory-pressure-critical` (default `0.10`). `totalFootprint`
    appears in the messages because it feeds the friendly-fire guard in step
    4, not because it sets the level.
 
@@ -72,14 +76,14 @@ One or more of:
      --sort-by=.lastTimestamp | tail -10
    ```
 
-4. **Verify the friendly-fire guard is not the blocker.** When `totalRSS` from managed processes is < 50% of system total RSS, the watchdog refuses to evict (the pressure is from somewhere else, not us). You will see `EvictionSkipped` with `skip-reason=below_guard`. This is the correct behavior; do not disable the guard.
+4. **Verify the friendly-fire guard is not the blocker.** When `totalFootprint` of the managed processes is < 50% of total system memory, the watchdog refuses to evict (the pressure is from somewhere else, not us). You will see `EvictionSkipped` with `skip-reason=below_guard`. This is the correct behavior; do not disable the guard.
 
 5. **Read the skip reason.** `disabled` and `below_guard` are not the only ones. When the watchdog is Critical, eviction is enabled, and the guard passes, it can still find no eligible target:
 
    | `skip-reason` | Meaning | What to do |
    |---|---|---|
    | `disabled` | `--eviction-enabled` is off | expected unless you opted in |
-   | `below_guard` | managed processes hold under 50% of system RSS | correct refusal, look elsewhere for the hog |
+   | `below_guard` | managed processes hold under 50% of system memory | correct refusal, look elsewhere for the hog |
    | `empty` | no managed processes at all | nothing for the agent to evict |
    | `floor` | refused to evict the last managed process | single-tenant host by design |
    | `all_protected` | every candidate has `evictionProtection: true` | review your protection settings |
@@ -103,7 +107,7 @@ The watchdog will not evict at Warning. The condition is informational. If the h
 
 - **Set `evictionProtection: true` on services that must not be evicted** even if the watchdog escalates to Critical. Use sparingly; protected services do NOT get protection from being the cause of pressure.
 
-### Critical level (and eviction enabled, above 50% RSS guard)
+### Critical level (and eviction enabled, above the 50% guard)
 
 The watchdog will evict the lowest-priority unprotected process. This is the intended behavior. Verify the eviction was the right call:
 
@@ -124,7 +128,15 @@ The watchdog cannot act. You will see `EvictionSkipped` with `skip-reason=disabl
 
 If memory pressure is recurring on this host:
 
-1. **Right-size workloads.** Check the actual RSS of each managed process:
+1. **Right-size workloads.** Check the actual footprint of each managed
+   process. On macOS, RSS leaves out an engine's Metal (GPU) memory; read
+   the phys_footprint, as the watchdog does:
+
+   ```bash
+   for pid in $(pgrep -f 'llama-server|vllm|ollama'); do footprint -p "$pid" | head -2; done
+   ```
+
+   On Linux, RSS is the watchdog's number:
 
    ```bash
    ps -o pid,rss,command | grep -E 'llama-server|vllm|ollama' | awk '{print $1, $2/1024/1024" GB", $3}'
@@ -197,11 +209,12 @@ If memory pressure is recurring on this host:
 
    Once pressure is reported back at Normal, the agent restarts an evicted
    service only if there is room for it. At eviction it records the
-   process's resident memory (RSS). A service is restarted when the host's
-   available memory, minus that RSS, stays at or above the Warning
-   threshold (`--memory-pressure-warning`, default `0.20` of total memory).
-   Services restarted together count their RSS together, and a restart that
-   is queued but not yet running keeps its RSS counted. A service that does
+   process's memory footprint (phys_footprint on macOS, RSS on Linux). A
+   service is restarted when the host's available memory, minus that
+   footprint, stays at or above the Warning threshold
+   (`--memory-pressure-warning`, default `0.20` of total memory). Services
+   restarted together count their footprints together, and a restart that
+   is queued but not yet running keeps its footprint counted. A service that does
    not fit stays blocked, keeps `MemoryPressure=True` with reason `Evicted`,
    and is checked again on every later watchdog sample while pressure stays
    Normal; no other change to the InferenceService starts it in the
