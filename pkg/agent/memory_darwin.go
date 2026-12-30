@@ -23,6 +23,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 // DarwinMemoryProvider implements MemoryProvider for macOS using sysctl and vm_stat.
@@ -124,6 +126,44 @@ func (p *DarwinMemoryProvider) ProcessRSS(pid int) (uint64, error) {
 			"parse rss for pid %d: %w", pid, err)
 	}
 	return kb * 1024, nil
+}
+
+// virtualMachineServiceExecutable is the VirtualMachine XPC service's
+// executable.
+const virtualMachineServiceExecutable = "/System/Library/Frameworks/Virtualization.framework/Versions/A/" +
+	"XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine"
+
+// VMGuestProcesses finds each VM process's VirtualMachine service by its
+// responsible process.
+func (p *DarwinMemoryProvider) VMGuestProcesses(vmPIDs []int) (map[int][]int, error) {
+	return virtualMachineServiceTable{servicePIDs: virtualMachineServicePIDs, responsiblePID: vm.ResponsiblePID}.
+		vmGuestProcesses(vmPIDs)
+}
+
+// virtualMachineServicePIDs lists the processes running
+// virtualMachineServiceExecutable.
+func virtualMachineServicePIDs() ([]int, error) {
+	out, err := exec.Command("ps", "-axo", "pid=,comm=").Output()
+	if err != nil {
+		return nil, fmt.Errorf("ps: %w", err)
+	}
+	return virtualMachineServicePIDsFromPS(string(out)), nil
+}
+
+// virtualMachineServicePIDsFromPS is the pids of `ps -axo pid=,comm=` lines
+// whose command is virtualMachineServiceExecutable.
+func virtualMachineServicePIDsFromPS(output string) []int {
+	var pids []int
+	for _, line := range strings.Split(output, "\n") {
+		pidField, command, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || strings.TrimSpace(command) != virtualMachineServiceExecutable {
+			continue
+		}
+		if pid, err := strconv.Atoi(pidField); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 // parseVMStatHeader extracts the page size and body lines from vm_stat output.

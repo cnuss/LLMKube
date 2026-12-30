@@ -37,6 +37,9 @@ type MemoryStats struct {
 	WiredMemory     uint64
 	ProcessRSS      map[string]uint64 // keyed by process name
 	TotalRSS        uint64
+	// UnattributedVMs names VM engines whose guest memory could not be
+	// found: their ProcessRSS and TotalRSS hold the VM process alone.
+	UnattributedVMs []string
 	PressureLevel   MemoryPressureLevel
 }
 
@@ -69,12 +72,18 @@ type MemoryWatchdog struct {
 	// the goroutine running sample touches them.
 	lastLevel    MemoryPressureLevel
 	normalStreak int
+	// unattributedLogged holds the VM processes whose missing guest memory
+	// was logged, so it is logged once per process.
+	unattributedLogged map[int]bool
 }
 
 // processMemInfo is the minimal info needed to sample a process's RSS.
 type processMemInfo struct {
 	Name string
 	PID  int
+	// VM is set for a spec.executor vz engine, whose guest memory is in
+	// its VirtualMachine service process.
+	VM bool
 }
 
 // NewMemoryWatchdog creates a new watchdog.
@@ -140,12 +149,22 @@ func (w *MemoryWatchdog) sample() {
 	}
 
 	// Sample per-process RSS
-	for _, p := range w.processes() {
+	processes := w.processes()
+	guestProcesses := w.vmGuestProcesses(processes)
+	for _, p := range processes {
 		rss, rssErr := w.provider.ProcessRSS(p.PID)
 		if rssErr != nil {
 			w.logger.Debugw("watchdog: failed to get process RSS",
 				"name", p.Name, "pid", p.PID, "error", rssErr)
 			continue
+		}
+		if p.VM {
+			guestRSS, attributed := w.vmGuestRSS(p, guestProcesses)
+			if attributed {
+				rss += guestRSS
+			} else {
+				stats.UnattributedVMs = append(stats.UnattributedVMs, p.Name)
+			}
 		}
 		stats.ProcessRSS[p.Name] = rss
 		stats.TotalRSS += rss
@@ -175,6 +194,7 @@ func (w *MemoryWatchdog) sample() {
 			"total", formatMemory(stats.TotalMemory),
 			"wired", formatMemory(stats.WiredMemory),
 			"totalRSS", formatMemory(stats.TotalRSS),
+			"unattributedVMs", stats.UnattributedVMs,
 		)
 		if w.onPressure != nil {
 			w.onPressure(stats.PressureLevel, stats)
@@ -222,4 +242,53 @@ func (w *MemoryWatchdog) computePressure(stats MemoryStats) MemoryPressureLevel 
 		return MemoryPressureWarning
 	}
 	return MemoryPressureNormal
+}
+
+// vmGuestProcesses maps the VM engines among processes to their
+// VirtualMachine service processes, or nil when the provider cannot or the
+// lookup failed.
+func (w *MemoryWatchdog) vmGuestProcesses(processes []processMemInfo) map[int][]int {
+	var vmPIDs []int
+	for _, p := range processes {
+		if p.VM {
+			vmPIDs = append(vmPIDs, p.PID)
+		}
+	}
+	finder, ok := w.provider.(VMGuestMemoryProvider)
+	if len(vmPIDs) == 0 || !ok {
+		return nil
+	}
+	guests, err := finder.VMGuestProcesses(vmPIDs)
+	if err != nil {
+		w.logger.Warnw("watchdog: failed to find the VMs' guest memory processes", "error", err)
+		return nil
+	}
+	return guests
+}
+
+// vmGuestRSS is the RSS of the VM engine p's VirtualMachine service
+// processes; attributed is false when none was found or one could not be
+// read, which is logged once per VM process.
+func (w *MemoryWatchdog) vmGuestRSS(p processMemInfo, guestProcesses map[int][]int) (rss uint64, attributed bool) {
+	services := guestProcesses[p.PID]
+	for _, service := range services {
+		serviceRSS, err := w.provider.ProcessRSS(service)
+		if err != nil {
+			services = nil
+			break
+		}
+		rss += serviceRSS
+	}
+	if len(services) > 0 {
+		return rss, true
+	}
+	if w.unattributedLogged == nil {
+		w.unattributedLogged = map[int]bool{}
+	}
+	if !w.unattributedLogged[p.PID] {
+		w.unattributedLogged[p.PID] = true
+		w.logger.Warnw("watchdog: no VirtualMachine service process found for a VM engine; "+
+			"its guest memory is not counted", "name", p.Name, "pid", p.PID)
+	}
+	return 0, false
 }

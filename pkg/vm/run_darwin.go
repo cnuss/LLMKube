@@ -48,6 +48,9 @@ const (
 
 // Main runs the `vm` subcommand and returns its exit status.
 func Main(args []string) int {
+	if err := execResponsibleForSelf(); err != nil {
+		fmt.Fprintf(os.Stderr, "llmkube-vm: the agent cannot attribute this VM's guest memory to it: %v\n", err)
+	}
 	opts, err := ParseOptions(args, os.Stderr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "llmkube-vm: %v\n", err)
