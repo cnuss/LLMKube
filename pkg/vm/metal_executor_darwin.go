@@ -82,8 +82,10 @@ type blobResource struct {
 	memory []byte
 	size   int
 	// buffer is retained until the blob is released and no guest mapping
-	// remains.
+	// remains. An APIR context's blob has none.
 	buffer objc.ID
+	// releaseMemory unmaps a blob without a buffer and returns its budget.
+	releaseMemory func()
 	// owner and ownerGeneration identify the creating context: Linux reuses
 	// context and resource ids after a reset.
 	owner           uint32
@@ -259,6 +261,21 @@ func (e *metalExecutor) createResource(id uint32, size int, owner uint32) error 
 		return protocolErrorf("mmap %d failed: %v", size, err)
 	}
 	budget := e.budget
+	if ctx.capset == apirCapsetID {
+		// The API Remoting library wraps the blobs it uses as Metal buffers
+		// itself; a buffer here too would count the same pages twice in
+		// Metal's working set.
+		e.resources[id] = &blobResource{
+			id: id, memory: memory, size: size, owner: owner, ownerGeneration: ctx.generation,
+			releaseMemory: func() {
+				_ = unix.Munmap(memory)
+				budget.release(uint64(size)) //nolint:gosec // G115: size is positive, checked above
+			},
+		}
+		e.stats.resourcesCreated++
+		e.stats.bytesAllocated += size
+		return nil
+	}
 	deallocator := objc.NewBlock(func(_ objc.Block, _ unsafe.Pointer, length uint64) {
 		_ = unix.Munmap(memory)
 		budget.release(length)
@@ -308,6 +325,10 @@ func (e *metalExecutor) takeAllResources() []*blobResource {
 func freeResource(r *blobResource) {
 	release(r.buffer)
 	r.buffer = 0
+	if r.releaseMemory != nil {
+		r.releaseMemory()
+		r.releaseMemory = nil
+	}
 }
 
 // ownedResource is the blob id if ctx created it: a guest names blobs by
