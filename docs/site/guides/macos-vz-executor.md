@@ -84,6 +84,14 @@ backend, ggml-virtgpu. The image stays as published:
   calling `libggml-virtgpu-backend`, which runs them on llama.cpp's own Metal
   backend, `libggml-metal`. No virglrenderer is involved.
 
+The agent builds `libggml-virtgpu.so` with one patch of its own,
+`pkg/vm/guest/apir/ggml-virtgpu-get-alloc-size.patch`. Unpatched at b11854,
+the backend reserves only a graph tensor's own size, while ggml-metal's flash
+attention writes per-workgroup results past it. For a prompt whose first
+batch is under 20 tokens that overwrote other tensors, and the answer came
+out wrong. The patched backend asks the host for every tensor's size. The
+image is unchanged.
+
 The two halves share ggml's op numbering and tensor layout, so they have to
 come from one llama.cpp build. The agent carries the pair for the pinned
 build and reads an upstream image's build from its

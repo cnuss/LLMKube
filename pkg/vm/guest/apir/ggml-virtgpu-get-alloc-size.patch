@@ -1,0 +1,27 @@
+diff --git a/ggml/src/ggml-virtgpu/ggml-backend-buffer-type.cpp b/ggml/src/ggml-virtgpu/ggml-backend-buffer-type.cpp
+index d105a2f..ddba1e0 100644
+--- a/ggml/src/ggml-virtgpu/ggml-backend-buffer-type.cpp
++++ b/ggml/src/ggml-virtgpu/ggml-backend-buffer-type.cpp
+@@ -54,8 +54,20 @@ static size_t ggml_backend_remoting_buffer_type_get_alloc_size(ggml_backend_buff
+                                                                const ggml_tensor *        tensor) {
+     virtgpu * gpu = BUFT_TO_GPU(buft);
+ 
+-    if (tensor->buffer == NULL || !tensor->buffer->context ||
+-        !buft->device->iface.supports_buft(buft->device, tensor->buffer->buft)) {
++    if (tensor->buffer && (!tensor->buffer->context ||
++        !buft->device->iface.supports_buft(buft->device, tensor->buffer->buft))) {
++        return ggml_nbytes(tensor);
++    }
++
++    // A graph node has no buffer yet when the allocator sizes it, and the host
++    // backend may need room past ggml_nbytes for it: ggml-metal's flash
++    // attention writes its per-workgroup results there. The host is asked
++    // unless the tensor and its sources would overflow the command encoder.
++    size_t encoded_tensors = 1 + (tensor->view_src ? 1 : 0);
++    for (int i = 0; i < GGML_MAX_SRC && tensor->src[i]; i++) {
++        encoded_tensors++;
++    }
++    if (encoded_tensors * sizeof(ggml_tensor) + 256 > 4096) {
+         return ggml_nbytes(tensor);
+     }
+ 

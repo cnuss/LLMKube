@@ -33,8 +33,10 @@ const apirHostLibraryDirEnv = "LLMKUBE_VM_APIR_HOST_LIBRARY_DIR"
 const (
 	apirDispatchDeviceGetCount      = 1
 	apirDispatchDeviceGetName       = 2
+	apirDispatchDeviceGetBufferType = 7
 	apirDispatchDeviceGetProps      = 8
 	apirDispatchDeviceBufferFromPtr = 9
+	apirDispatchBufferTypeAllocSize = 15
 	apirDispatchBufferGetBase       = 16
 	apirDispatchBufferClear         = 20
 	apirDispatchBufferFreeBuffer    = 21
@@ -168,4 +170,63 @@ func TestAPIRBackendLibraryOnMetal(t *testing.T) {
 		}
 	}
 	forward(apirDispatchBufferFreeBuffer, handleArgument.data)
+
+	// A flash-attention node as the guest's allocator sizes it, before it
+	// has a buffer: Qwen3.5-9B's attention (head size 256, 16 query heads,
+	// 4 KV heads) over 19 prompt tokens and 256 cached ones. ggml-metal
+	// writes per-workgroup results past the node's ggml_nbytes when fewer
+	// than 20 queries take its vec kernel, so the guest must reserve what the
+	// host says, not ggml_nbytes (pkg/vm/guest/apir).
+	bufferType, _ := forward(apirDispatchDeviceGetBufferType, nil).u64()
+	const queryTokens, cachedTokens, headSize, queryHeads, kvHeads = 19, 256, 256, 16, 4
+	attention := ggmlTensorBytes(ggmlTypeF32, ggmlOpFlashAttnExt, [4]int64{headSize, queryHeads, queryTokens, 1})
+	var sizeRequest guestWriter
+	sizeRequest.u64(bufferType)
+	sizeRequest.bytes(attention)
+	sizeRequest.bytes(ggmlTensorBytes(ggmlTypeF32, 0, [4]int64{headSize, queryTokens, queryHeads, 1}))
+	sizeRequest.bytes(ggmlTensorBytes(ggmlTypeF16, 0, [4]int64{headSize, cachedTokens, kvHeads, 1}))
+	sizeRequest.bytes(ggmlTensorBytes(ggmlTypeF16, 0, [4]int64{headSize, cachedTokens, kvHeads, 1}))
+	sizeRequest.bytes(ggmlTensorBytes(ggmlTypeF16, 0, [4]int64{cachedTokens, 32, 1, 1}))
+	allocSize, _ := forward(apirDispatchBufferTypeAllocSize, sizeRequest.data).u64()
+	const outputBytes = 4 * headSize * queryHeads * queryTokens
+	const workgroupResultBytes = 4 * queryTokens * queryHeads * 32 * (headSize + 2)
+	t.Logf("attention node: ggml_nbytes %d, Metal's alloc size %d", outputBytes, allocSize)
+	if allocSize < outputBytes+workgroupResultBytes {
+		t.Errorf("Metal's alloc size for the attention node = %d bytes, want at least its %d output bytes "+
+			"plus %d of per-workgroup results", allocSize, outputBytes, workgroupResultBytes)
+	}
+}
+
+// ggml values at enginecontainer.LlamaCppRevision (ggml/include/ggml.h).
+const (
+	ggmlTensorSize     = 336
+	ggmlTypeF32        = 0
+	ggmlTypeF16        = 1
+	ggmlOpFlashAttnExt = 74
+)
+
+// ggmlTensorBytes is a struct ggml_tensor with type, op and ne, contiguous,
+// as ggml-virtgpu encodes a tensor inline. A flash-attention node gets four
+// non-NULL src pointers, which the host replaces with the tensors encoded
+// after it.
+func ggmlTensorBytes(tensorType, op uint32, ne [4]int64) []byte {
+	b := make([]byte, ggmlTensorSize)
+	binary.LittleEndian.PutUint32(b[0:], tensorType)
+	elementBytes := uint64(4)
+	if tensorType == ggmlTypeF16 {
+		elementBytes = 2
+	}
+	stride := elementBytes
+	for i, n := range ne {
+		binary.LittleEndian.PutUint64(b[16+8*i:], uint64(n)) //nolint:gosec // G115: positive dims
+		binary.LittleEndian.PutUint64(b[48+8*i:], stride)
+		stride *= uint64(n) //nolint:gosec // G115: positive dims
+	}
+	binary.LittleEndian.PutUint32(b[80:], op)
+	if op == ggmlOpFlashAttnExt {
+		for i := range 4 {
+			binary.LittleEndian.PutUint64(b[152+8*i:], uint64(i+1)) //nolint:gosec // G115: 1 to 4
+		}
+	}
+	return b
 }
