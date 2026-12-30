@@ -1756,7 +1756,8 @@ On a Metal InferenceService (`kubectl describe inferenceservice <name>`):
 - From the agent: `RelayNotAdopted`, `ExtraArgsRejected`,
   `EndpointNameConflict`, `ModelSourceNotAllowed`, `ServiceNameTooLong`,
   `ModelDigestMismatch`, `ModelDownloadTooLarge`, `ModelDownloadNoSpace`, `SourceSecretNotAllowed`,
-  `RuntimeNotAvailable`, `RuntimeCannotServeSource`, `DeviceInUse`, `ProbeOverrideRejected`, `SourceSecretUnlabeled`, `StartFailed`,
+  `RuntimeNotAvailable`, `RuntimeCannotServeSource`, `DeviceInUse`, `ProbeOverrideRejected`,
+  `MetalRuntimeNeedsImage`, `ImagePlatformNotAvailable`, `SourceSecretUnlabeled`, `StartFailed`,
   `EngineExited`
   (Warning).
 

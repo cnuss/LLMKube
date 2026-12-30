@@ -37,7 +37,6 @@ import (
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/agent/ingress"
-	"github.com/defilantech/llmkube/pkg/agent/policy"
 )
 
 // metalRuntimeHostPrograms are the programs on the fake $PATH of
@@ -129,25 +128,42 @@ func TestEnsureProcess_MetalRuntimeInASystemDirectoryIsRefused(t *testing.T) {
 	}
 }
 
-func TestEnsureProcess_MetalRuntimeRefusesExtraArgs(t *testing.T) {
+func TestEnsureProcess_MetalRuntimePassesExtraArgs(t *testing.T) {
 	isvc := metalRuntimeISVC("svc", "strata")
-	isvc.Spec.ExtraArgs = []string{"--threads", "4"}
+	isvc.Spec.ExtraArgs = []string{"--threads", "4", "--tag={name}"}
 	a, ex, _ := metalRuntimeAgent(t, isvc, refusalModel(), realEngineMetalRuntimeObject(t, "strata"))
-	err := a.ensureProcess(context.Background(), isvc)
-	if err == nil || !strings.Contains(err.Error(), EventReasonExtraArgsRejected) || ex.starts != 0 ||
-		!strings.Contains(err.Error(), "takes its arguments only from the MetalRuntime's spec.args") {
-		t.Fatalf("err = %v starts = %d, want ExtraArgsRejected with the MetalRuntime reason", err, ex.starts)
+	if err := a.ensureProcess(context.Background(), isvc); err != nil {
+		t.Fatalf("ensureProcess: %v", err)
+	}
+	if ex.starts != 1 || !slices.Equal(ex.lastCfg.ExtraArgs, isvc.Spec.ExtraArgs) {
+		t.Fatalf("starts = %d extraArgs = %q, want one start with %q", ex.starts, ex.lastCfg.ExtraArgs,
+			isvc.Spec.ExtraArgs)
 	}
 }
 
-func TestCheckExtraArgs_MetalRuntimeReason(t *testing.T) {
-	err := policy.CheckExtraArgs(policy.ArgsInput{Runtime: "strata", Args: []string{"--x"}, AllowUnsafe: true})
-	if err == nil || !strings.Contains(err.Error(), "the MetalRuntime's spec.args") {
-		t.Fatalf("CheckExtraArgs(strata) = %v, want the MetalRuntime reason even with AllowUnsafe", err)
-	}
-	if err := policy.CheckExtraArgs(policy.ArgsInput{Runtime: "dluth", Args: []string{"--x"}}); err == nil ||
-		!strings.Contains(err.Error(), "extraArgs are not supported for this runtime") {
-		t.Fatalf("CheckExtraArgs(dluth) = %v, want the built-in unsupported reason", err)
+// TestEnsureProcess_MetalRuntimeRefusesExtraArgs: extraArgs may not carry a
+// placeholder spec.args does not take, or set a flag the MetalRuntime passes
+// {bindHost} or {port} with, in either form.
+func TestEnsureProcess_MetalRuntimeRefusesExtraArgs(t *testing.T) {
+	for _, tc := range []struct {
+		extraArgs []string
+		want      string
+	}{
+		{[]string{"--host", "0.0.0.0"}, "sets --host"},
+		{[]string{"--host=0.0.0.0"}, "sets --host"},
+		{[]string{"--port", "80"}, "sets --port"},
+		{[]string{"--seed", "{modelFile}"}, "unknown placeholder {modelFile}"},
+	} {
+		t.Run(strings.Join(tc.extraArgs, " "), func(t *testing.T) {
+			isvc := metalRuntimeISVC("svc", "strata")
+			isvc.Spec.ExtraArgs = tc.extraArgs
+			a, ex, _ := metalRuntimeAgent(t, isvc, refusalModel(), realEngineMetalRuntimeObject(t, "strata"))
+			err := a.ensureProcess(context.Background(), isvc)
+			if err == nil || !strings.Contains(err.Error(), EventReasonExtraArgsRejected) ||
+				!strings.Contains(err.Error(), tc.want) || ex.starts != 0 {
+				t.Fatalf("err = %v starts = %d, want ExtraArgsRejected: %s", err, ex.starts, tc.want)
+			}
+		})
 	}
 }
 

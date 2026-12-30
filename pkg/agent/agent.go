@@ -48,6 +48,7 @@ import (
 	"github.com/defilantech/llmkube/internal/safehttp"
 	"github.com/defilantech/llmkube/pkg/agent/ingress"
 	"github.com/defilantech/llmkube/pkg/agent/policy"
+	"github.com/defilantech/llmkube/pkg/ociimage"
 	"github.com/defilantech/llmkube/pkg/vm"
 )
 
@@ -370,6 +371,9 @@ type MetalAgent struct {
 	metalRuntimeExecutor metalRuntimeProcessExecutor
 	// metalRuntimes holds the MetalRuntimes of the agent's namespace.
 	metalRuntimes metalRuntimeStore
+	// engineImages unpacks the images MetalRuntime services run as their
+	// engines; nil when the agent's state directory is not resolved.
+	engineImages *ociimage.Store
 	// binaryRules resolves and checks the programs MetalRuntimes run.
 	binaryRules binaryRules
 	// metalRuntimeListWarnedAt is when a failing MetalRuntime list last
@@ -568,6 +572,11 @@ type ManagedProcess struct {
 	// ModelWeightsDigest is modelWeightsDigest of the Model the engine loaded.
 	// Empty on an engine adopted from a record that predates it.
 	ModelWeightsDigest string
+
+	// EngineImageDigest is the manifest digest of the image whose entrypoint
+	// the engine runs; empty for an engine that runs no image, and on one
+	// adopted from a record that predates it, which ran none.
+	EngineImageDigest string
 
 	// Priority is the InferenceService.Spec.Priority enum value
 	// (critical/high/normal/low/batch) captured at spawn time. Used by the
@@ -944,6 +953,8 @@ func (a *MetalAgent) buildMetalRuntimeExecutor() {
 		a.logger.With("subsystem", "executor"),
 	)
 	metalRuntimeExec.SetEngineEnvPassthrough(a.config.EngineEnvPassthrough)
+	a.engineImages = a.newEngineImageStore()
+	metalRuntimeExec.engineImages = a.engineImages
 	a.metalRuntimeExecutor = metalRuntimeExec
 }
 
@@ -1563,10 +1574,11 @@ func (a *MetalAgent) fetchModelThenStopStale(
 		return nil, a.retryIfTransient(isvc, modelErr)
 	}
 	if existing != nil {
-		a.logger.Infow("spec or model weights changed; restarting the engine",
+		a.logger.Infow("spec, model weights or engine image changed; restarting the engine",
 			"namespace", isvc.Namespace, "name", isvc.Name,
 			"oldSpecHash", existing.SpecHash, "newSpecHash", desiredHash,
-			"oldModelWeightsDigest", existing.ModelWeightsDigest, "newModelWeightsDigest", modelWeightsDigest(model))
+			"oldModelWeightsDigest", existing.ModelWeightsDigest, "newModelWeightsDigest", modelWeightsDigest(model),
+			"oldEngineImageDigest", existing.EngineImageDigest)
 		if err := a.teardownProcess(ctx, key); err != nil {
 			return nil, fmt.Errorf("failed to stop process before respawn: %w", err)
 		}
@@ -1782,6 +1794,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	cfg.AdmittedMemoryBytes = admittedEstimate.TotalBytes
 	cfg.MetalRuntime = metalRuntime
 	cfg.MetalRuntimeProbes = metalRuntimeProbes
+	cfg.EngineImage = metalRuntimeEngineImage(isvc, metalRuntime)
 	cfg.ServedModelName = metalRuntimeServedModelName(metalRuntime, model, cfg.ServedModelName)
 	cfg.VMEngine = vmEngine
 	ns, name := isvc.Namespace, isvc.Name
@@ -3293,11 +3306,13 @@ func (a *MetalAgent) runsDesiredSpec(stored string, isvc *inferencev1alpha1.Infe
 }
 
 // keepRunningEngine reports whether existing, the engine running for isvc,
-// already runs its spec and its Model's weights, and if so keeps it.
+// already runs its spec, its Model's weights and its engine image, and if so
+// keeps it.
 func (a *MetalAgent) keepRunningEngine(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, existing *ManagedProcess,
 ) bool {
-	if !a.runsDesiredSpec(existing.SpecHash, isvc) || !a.sameModelWeights(ctx, isvc, key, existing) {
+	if !a.runsDesiredSpec(existing.SpecHash, isvc) || !a.sameModelWeights(ctx, isvc, key, existing) ||
+		!a.sameEngineImage(ctx, isvc, key, existing) {
 		return false
 	}
 	a.refreshEvictionPolicy(key, isvc)

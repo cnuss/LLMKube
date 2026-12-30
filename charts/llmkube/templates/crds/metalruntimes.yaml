@@ -62,9 +62,10 @@ spec:
             properties:
               args:
                 description: |-
-                  Args is the argument template binary is started with. The
-                  InferenceService's spec.extraArgs is refused for a MetalRuntime: these
-                  are the only arguments the engine gets.
+                  Args is the argument template binary, or the image's entrypoint, is
+                  started with. The InferenceService's spec.extraArgs follows them, with
+                  the same placeholders replaced; extraArgs may not set a flag args passes
+                  {bindHost} or {port} with.
                 items:
                   type: string
                 maxItems: 256
@@ -76,7 +77,9 @@ spec:
                   $PATH with symlinks followed. A binary that resolves into a system
                   directory (/bin, /sbin, /usr/bin, /usr/sbin, and on macOS /System and
                   /Library/Apple) is refused unless the agent's --allowed-binary-roots
-                  names that directory.
+                  names that directory. An InferenceService that sets spec.image runs the
+                  image's entrypoint instead; every host must still resolve a binary that
+                  is set.
                 maxLength: 255
                 minLength: 1
                 pattern: ^[A-Za-z0-9_][A-Za-z0-9._+-]*$
@@ -826,8 +829,9 @@ spec:
             - memory
             type: object
             x-kubernetes-validations:
-            - message: set exactly one of binary and daemon
-              rule: has(self.binary) != has(self.daemon)
+            - message: set at most one of binary and daemon; with neither, each InferenceService's
+                spec.image is the engine
+              rule: '!(has(self.binary) && has(self.daemon))'
             - message: args are the argument template of binary; a daemon loads and
                 unloads models with lifecycle.postStart and lifecycle.preStop
               rule: '!has(self.daemon) || !has(self.args)'

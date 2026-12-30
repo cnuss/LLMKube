@@ -215,8 +215,8 @@ func (rt resolvedMetalRuntime) usesPlaceholder(placeholder string) bool {
 func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	spec := rt.Spec
 	switch {
-	case (spec.Binary == "") == (spec.Daemon == nil):
-		return errors.New("set exactly one of spec.binary and spec.daemon")
+	case spec.Binary != "" && spec.Daemon != nil:
+		return errors.New("set at most one of spec.binary and spec.daemon")
 	case spec.Daemon != nil && len(spec.Args) > 0:
 		return errors.New("spec.args is the argument template of spec.binary; a daemon takes none")
 	case spec.Daemon != nil && (spec.Lifecycle == nil || spec.Lifecycle.PostStart == nil ||

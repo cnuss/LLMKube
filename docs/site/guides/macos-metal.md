@@ -740,6 +740,8 @@ A MetalRuntime has one of two shapes:
 
 - **`binary`**: the agent starts one engine process per InferenceService, in
   its own process group, on a loopback port it picks, and stops the group.
+  With neither `binary` nor `daemon`, the program is the entrypoint of each
+  InferenceService's `spec.image` (see [Image engines](#image-engines)).
 - **`daemon`**: the operator runs one long-lived server (with `brew
   services`, launchd or systemd) that the agent loads each InferenceService's
   model into with `lifecycle.postStart` and unloads it from with
@@ -865,6 +867,88 @@ Caveats for SwiftLM b1121, from a 16 GB Mac mini:
 - `--mem-limit "{memoryMiB}"` passes the agent's charge to SwiftLM as a cap,
   if you want one.
 
+### Image engines
+
+An engine can ship as an OCI image instead of a program installed on each
+host. The image is only a pinned distribution format that the cluster can
+see: the agent pulls the entry for the host's OS and architecture, unpacks
+its filesystem on the host and runs its entrypoint as an ordinary host
+process, with no container and no sandbox, under the same probes, lifecycle
+hooks, stop and restart as a `binary` engine. An image index can carry a
+`darwin/arm64` entry for Macs and a `linux/arm64` entry for Linux hosts, so
+one InferenceService serves on either:
+
+```yaml
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: MetalRuntime
+metadata: {name: laya, namespace: home-lab}
+spec:                                 # no binary: the engine is each service's spec.image
+  args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}"]
+  routes: [{method: POST, path: /v1/systemone}]
+  memory: {residentBytes: 1536Mi}
+---
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: InferenceService
+metadata: {name: laya, namespace: home-lab}
+spec:
+  modelRef: laya
+  runtime: laya
+  executor: native
+  image: ghcr.io/cnuss/laya:0.4.1-52809372532@sha256:dd21f3362375d9090fbb449b0a4d36137ebb755de4b2a8855bd6a2bda1ff282e
+  extraArgs: [--tokens, "256"]
+```
+
+- **When the image runs.** Only with `spec.executor: native` and a
+  `spec.runtime` that names a MetalRuntime with no `daemon`. The built-in
+  runtimes (llama.cpp, mlx-server, Ollama and the rest) ignore `spec.image`
+  on a host, as before, so a service carrying an in-cluster image never runs
+  it there. When the MetalRuntime also sets `binary`, a service with
+  `spec.image` runs the image and one without runs the binary; every host
+  must still resolve a `binary` that is set. A MetalRuntime with neither
+  `binary` nor `daemon` refuses a service with no image, with
+  `MetalRuntimeNeedsImage`; a daemon refuses one with an image, with
+  `RuntimeNotAvailable`.
+- **Platform.** The agent takes the index entry whose OS and architecture
+  are the host's (`runtime.GOOS`/`GOARCH`), preferring the architecture's
+  default variant (`v8` on arm64) and otherwise an entry with no variant. A
+  single-platform image must be the host's platform. An image with no entry
+  for the host is refused with `ImagePlatformNotAvailable`, naming the
+  platforms it has.
+- **Pinning.** Name the image by digest. A reference resolves once on each
+  host and the manifest digest it resolved to is recorded, so a tag with no
+  digest stays on the image it first named on that host until the reference
+  changes. Manifests and layers are fetched by digest and verified. Pulls use
+  the agent user's Docker credentials (`~/.docker/config.json`) and are
+  anonymous without them.
+- **Restarts.** The manifest digest is the engine's identity: a `spec.image`
+  that resolves to another digest restarts the engine, as a new image rolls a
+  Pod. A change that resolves to the same digest, such as another tag on the
+  same digest, does not.
+- **Unpacking.** Into `<state dir>/images/sha256-<digest>/rootfs`, once per
+  digest, atomically. Layers apply in order with their whiteouts. A path
+  that leaves the root filesystem, a relative symlink out of it, a device
+  node or a FIFO fails the start; an absolute symlink is rewritten relative,
+  so it names the image's file, not the host's. Files keep their permission
+  bits without setuid, setgid and sticky; directories are owner-writable;
+  ownership and extended attributes are not applied, so nothing carries a
+  `com.apple.quarantine` attribute and an ad-hoc signed macOS binary runs
+  without a Gatekeeper prompt. An agent start removes unpacked images that
+  no adopted engine runs.
+- **Command line.** The image's `Entrypoint`, then the MetalRuntime's `args`
+  (or the image's `Cmd` when `args` is empty), then the service's
+  `spec.extraArgs`. A program path is resolved inside the root filesystem:
+  an absolute one under it, a bare name on the image's `PATH`. The
+  `Entrypoint` and `Cmd` are literal; `args` and `extraArgs` take the
+  placeholders.
+- **Environment and directory.** The engine gets the image's `Env` without
+  `PATH` (its directories are the image's, not the host's), with the
+  MetalRuntime's `env` over it, on top of the agent's usual engine
+  environment. It runs in the image's `WorkingDir` inside the root
+  filesystem, or in the model store when the image sets none. Exec probes and
+  lifecycle handlers still run host programs under the binary rules.
+- Linux host agents run images the same way; a `linux/arm64` entry can link
+  against libraries installed on the host.
+
 ### Daemons
 
 Magnitude (`magnitude serve`) takes no model and no port flag (the port is
@@ -948,6 +1032,7 @@ these placeholders, whole or inside a longer argument:
 | `{memoryMiB}` | The memory the agent charges the service, in MiB. Not in probes. |
 | `{name}`, `{namespace}` | The InferenceService's name and namespace. |
 
+`spec.extraArgs` of the InferenceService takes the placeholders of `args`.
 `env` is added to the environment of the engine, its exec handlers and its
 exec probes, as literal values. An unknown placeholder or an invalid probe is
 refused when a service starts, with `RuntimeNotAvailable`.
@@ -1073,10 +1158,16 @@ spec:
 - `spec.resources.memory`, when set, is the service's memory charge in place
   of the MetalRuntime's `memory`; the agent ignores it for every other Metal
   runtime.
-- The engine's arguments come only from the MetalRuntime: `extraArgs` is
-  refused with `ExtraArgsRejected`.
-- Editing a MetalRuntime, or a host's copy of its binary moving, restarts the
-  services that use it. Deleting it stops them, and a restarted agent stops,
+- `spec.extraArgs` is appended after the MetalRuntime's `args`, with the same
+  placeholders replaced. It is refused with `ExtraArgsRejected` when it
+  carries a placeholder `args` does not take, or sets a flag that `args`
+  passes `{bindHost}` or `{port}` with (such as `--host` or `--port=`), which
+  decide where the engine listens. The agent knows no other flag of a
+  MetalRuntime engine, so whoever may edit an InferenceService can pass it
+  any other flag.
+- Editing a MetalRuntime, a host's copy of its binary moving, or a
+  `spec.image` that resolves to another digest, restarts the services that
+  use it. Deleting it stops them, and a restarted agent stops,
   rather than adopts, an engine whose MetalRuntime is gone.
 - A binary engine logs to
   `<model store>/metalruntime-<MetalRuntime>-<namespace>-<name>.log`.

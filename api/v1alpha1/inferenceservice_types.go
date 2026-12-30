@@ -786,6 +786,10 @@ type InferenceServiceSpec struct {
 	// (ghcr.io/ggml-org/llama.cpp:server-<build>), or the matching CUDA build when
 	// the Model declares an NVIDIA GPU.
 	// For generic runtime, this field is required.
+	// On a metal-agent host with spec.executor native, only a runtime that
+	// names a MetalRuntime reads it: the host runs the image's entry for its OS
+	// and architecture as a host process (see MetalRuntimeSpec). The built-in
+	// runtimes ignore it there.
 	// +optional
 	Image string `json:"image,omitempty"`
 
@@ -1074,6 +1078,8 @@ type InferenceServiceSpec struct {
 	// are appended after spec.args regardless of runtime. Rejected for
 	// "radiance", which takes no command-line options besides --config: put its
 	// settings in spec.radianceConfig.config.
+	// On a runtime that names a MetalRuntime, the metal-agent appends them
+	// after the MetalRuntime's args, with the args' placeholders replaced.
 	// Example: ["--seed", "42", "--log-disable"]
 	// +optional
 	ExtraArgs []string `json:"extraArgs,omitempty"`

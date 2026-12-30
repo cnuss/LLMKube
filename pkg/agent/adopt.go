@@ -19,10 +19,11 @@ const (
 // startAdoption adopts the engines a previous agent process left running and
 // seeds the watcher with their keys, so its first poll stops an adopted engine
 // whose service this agent no longer watches, and removes guest kernels an
-// earlier agent version extracted. Start calls it before the watcher runs.
+// earlier agent version extracted and engine images no adopted engine runs. Start calls it before the watcher runs.
 func (a *MetalAgent) startAdoption(ctx context.Context) map[string]bool {
 	adopted := a.adoptEngines(ctx)
 	a.removeStaleVMKernels()
+	a.removeUnusedEngineImages()
 	if a.watcher != nil {
 		a.watcher.SeedSeen(adopted)
 	}
@@ -253,7 +254,8 @@ func (a *MetalAgent) storeAdopted(rec engineRecord, healthy, hailo bool) {
 		Port: rec.Port, ModelPath: rec.ModelPath, ModelID: rec.ModelID, StartedAt: rec.StartedAt, Healthy: healthy,
 		SpecHash: rec.SpecHash, ModelWeightsDigest: rec.ModelWeightsDigest, Priority: rec.Priority,
 		EvictionProtection: rec.EvictionProtection, Runtime: rec.Runtime, MetalRuntime: rec.MetalRuntime,
-		AdmittedBytes: rec.AdmittedBytes, Adopted: true, logPath: rec.LogPath, Hailo: hailo,
+		AdmittedBytes: rec.AdmittedBytes, Adopted: true, EngineImageDigest: rec.EngineImageDigest,
+		logPath: rec.LogPath, Hailo: hailo,
 	}
 	if hailo && a.hailoOwner == "" {
 		a.hailoOwner = key

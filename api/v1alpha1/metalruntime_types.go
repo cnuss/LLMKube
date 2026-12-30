@@ -23,17 +23,25 @@ import (
 
 // MetalRuntimeSpec describes how a metal-agent host serves a model with an
 // inference engine LLMKube has no built-in executor for, in one of two
-// shapes. With binary, the agent starts one engine process per
-// InferenceService, in its own process group, on a port it chooses. With
-// daemon, the operator runs one long-lived server that the agent loads each
-// InferenceService's model into and unloads it from.
+// shapes. With binary, or with an InferenceService that sets spec.image, the
+// agent starts one engine process per InferenceService, in its own process
+// group, on a port it chooses. With daemon, the operator runs one long-lived
+// server that the agent loads each InferenceService's model into and unloads
+// it from.
+//
+// An InferenceService with spec.executor native that sets spec.image runs the
+// entry of that OCI image for the host's OS and architecture: the agent pulls
+// it, unpacks its filesystem on the host and runs its entrypoint as a host
+// process, with args appended (or the image's Cmd when args is empty), in
+// place of binary. A MetalRuntime that sets neither binary nor daemon serves
+// only InferenceServices that set spec.image.
 //
 // The argument template takes these placeholders, each replaced by the value
 // for the InferenceService: {modelPath}, {port}, {bindHost}, {contextSize},
 // {servedModel}, {memoryMiB}, {name} and {namespace}. An exec lifecycle
 // handler takes the same ones but {bindHost}; an exec probe takes {port},
 // {servedModel}, {modelPath}, {name} and {namespace}.
-// +kubebuilder:validation:XValidation:rule="has(self.binary) != has(self.daemon)",message="set exactly one of binary and daemon"
+// +kubebuilder:validation:XValidation:rule="!(has(self.binary) && has(self.daemon))",message="set at most one of binary and daemon; with neither, each InferenceService's spec.image is the engine"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.args)",message="args are the argument template of binary; a daemon loads and unloads models with lifecycle.postStart and lifecycle.preStop"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || (has(self.lifecycle) && has(self.lifecycle.postStart) && has(self.lifecycle.preStop))",message="a daemon needs lifecycle.postStart, which loads a model into it, and lifecycle.preStop, which unloads it"
 type MetalRuntimeSpec struct {
@@ -41,16 +49,19 @@ type MetalRuntimeSpec struct {
 	// $PATH with symlinks followed. A binary that resolves into a system
 	// directory (/bin, /sbin, /usr/bin, /usr/sbin, and on macOS /System and
 	// /Library/Apple) is refused unless the agent's --allowed-binary-roots
-	// names that directory.
+	// names that directory. An InferenceService that sets spec.image runs the
+	// image's entrypoint instead; every host must still resolve a binary that
+	// is set.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`
 	// +optional
 	Binary string `json:"binary,omitempty"`
 
-	// Args is the argument template binary is started with. The
-	// InferenceService's spec.extraArgs is refused for a MetalRuntime: these
-	// are the only arguments the engine gets.
+	// Args is the argument template binary, or the image's entrypoint, is
+	// started with. The InferenceService's spec.extraArgs follows them, with
+	// the same placeholders replaced; extraArgs may not set a flag args passes
+	// {bindHost} or {port} with.
 	// +kubebuilder:validation:MaxItems=256
 	// +listType=atomic
 	// +optional

@@ -70,6 +70,15 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
 	})
 
+	// Its engine is each InferenceService's spec.image, which the agent checks.
+	It("admits a MetalRuntime with neither binary nor daemon", func() {
+		spec := binarySpec()
+		spec.Binary = ""
+		mr := newMetalRuntime("image-engine", spec)
+		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
 	It("admits a daemon MetalRuntime and keeps its apiPrefix", func() {
 		mr := newMetalRuntime("magnitude", daemonSpec())
 		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
@@ -129,13 +138,10 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		mutate func(*inferencev1alpha1.MetalRuntimeSpec)
 		want   string
 	}{
-		{"neither binary nor daemon", "mr-neither", func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.Binary = ""
-		}, "set exactly one of binary and daemon"},
 		{"both binary and daemon", "mr-both", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Daemon = daemonSpec().Daemon
 			s.Lifecycle = daemonSpec().Lifecycle
-		}, "set exactly one of binary and daemon"},
+		}, "set at most one of binary and daemon"},
 		{"a binary with a directory", "mr-binary-path", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Binary = "/usr/bin/sh"
 		}, "spec.binary"},

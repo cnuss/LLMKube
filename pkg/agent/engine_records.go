@@ -71,6 +71,7 @@ type engineRecord struct {
 	LogPath            string              `json:"logPath,omitempty"`
 	SpecHash           string              `json:"specHash,omitempty"`
 	ModelWeightsDigest string              `json:"modelWeightsDigest,omitempty"`
+	EngineImageDigest  string              `json:"engineImageDigest,omitempty"`
 	Priority           string              `json:"priority,omitempty"`
 	EvictionProtection bool                `json:"evictionProtection,omitempty"`
 	StartedAt          time.Time           `json:"startedAt,omitzero"`
@@ -139,7 +140,7 @@ func (s *engineRecordStore) WriteRunning(p *ManagedProcess) error {
 	rec := engineRecord{
 		Namespace: p.Namespace, Name: p.Name, State: engineRecordRunning, PID: p.PID, StartToken: tok,
 		Port: p.Port, Runtime: p.Runtime, MetalRuntime: p.MetalRuntime, ModelPath: p.ModelPath, ModelID: p.ModelID,
-		SpecHash: p.SpecHash, ModelWeightsDigest: p.ModelWeightsDigest,
+		SpecHash: p.SpecHash, ModelWeightsDigest: p.ModelWeightsDigest, EngineImageDigest: p.EngineImageDigest,
 		Priority: p.Priority, EvictionProtection: p.EvictionProtection, StartedAt: p.StartedAt,
 		AdmittedBytes: p.AdmittedBytes, Hailo: &hailo,
 	}

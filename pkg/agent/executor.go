@@ -186,6 +186,11 @@ type ExecutorConfig struct {
 	// applied. Nil means the MetalRuntime's own.
 	MetalRuntimeProbes *metalRuntimeProbes
 
+	// EngineImage is the OCI image whose entrypoint a MetalRuntime service
+	// runs as its engine (metalRuntimeEngineImage); "" runs the MetalRuntime's
+	// binary.
+	EngineImage string
+
 	// AdmittedMemoryBytes is the charge memory admission took for this
 	// start; a MetalRuntime receives it as {memoryMiB}. Zero when admission
 	// did not size the start.
