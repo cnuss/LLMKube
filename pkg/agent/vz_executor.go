@@ -373,6 +373,7 @@ func (a *MetalAgent) buildVMExecutor() {
 	vmExec.SetEngineEnvPassthrough(a.config.EngineEnvPassthrough)
 	a.vmExecutor = vmExec
 	a.vmImageStore = vmExec.imageStore()
+	a.vmStateDir = vmExec.vmStateDir
 	a.vmKernelDir = kernelDir
 	a.vmKernel = kernel
 	fields := []any{"kernel", kernel.SHA256}

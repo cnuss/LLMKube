@@ -153,7 +153,12 @@ func Run(opts *Options) (int, error) {
 		memoryMiB-opts.MemoryMiB, opts.MetalGPU)
 
 	go relayListener(listener, machine)
-	control := &hostControl{machine: machine}
+	control := &hostControl{machine: machine, onMemory: func(memory guestrun.GuestMemory) {
+		record := GuestMemoryRecord{GuestMemory: memory, ReportedAt: time.Now()}
+		if err := WriteGuestMemoryRecord(opts.StateDir, record); err != nil {
+			logf("record the guest's memory: %v", err)
+		}
+	}}
 	go control.connect(logf)
 
 	signals := make(chan os.Signal, 2)
@@ -300,10 +305,12 @@ func relayListener(listener net.Listener, machine *virtualMachine) {
 // hostControl is the host end of the guest init's control port.
 type hostControl struct {
 	machine *virtualMachine
-	mu      sync.Mutex
-	conn    *os.File
-	status  int
-	hasExit bool
+	// onMemory receives each of the guest's memory reports.
+	onMemory func(guestrun.GuestMemory)
+	mu       sync.Mutex
+	conn     *os.File
+	status   int
+	hasExit  bool
 }
 
 // connect retries until the guest init listens, then waits for the
@@ -323,7 +330,7 @@ func (c *hostControl) connect(logf func(string, ...any)) {
 		c.mu.Lock()
 		c.conn = conn
 		c.mu.Unlock()
-		status, err := guestrun.ReadControlExit(conn)
+		status, err := guestrun.ReadControl(conn, c.onMemory)
 		if err != nil {
 			logf("control connection closed: %v", err)
 			return

@@ -23,6 +23,7 @@ limitations under the License.
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,6 +98,7 @@ func run() int {
 
 	control := newControlChannel()
 	go control.accept(func() { stopEngine(engine, time.Duration(spec.StopGraceSeconds)*time.Second) })
+	go control.reportMemory(engine.Pid)
 	go relayEngineSocket(spec.EngineSocketPath)
 
 	status := reapUntilExit(signals, engine.Pid)
@@ -279,15 +281,45 @@ func (c *controlChannel) accept(onStop func()) {
 	c.mu.Lock()
 	c.conn = conn
 	c.mu.Unlock()
-	buf := make([]byte, 64)
-	for {
-		n, err := conn.Read(buf)
-		if n > 0 && strings.Contains(string(buf[:n]), guestrun.ControlStop) {
+	scanner := bufio.NewScanner(conn)
+	for scanner.Scan() {
+		switch strings.TrimSpace(scanner.Text()) {
+		case guestrun.ControlStop:
 			onStop()
+		case guestrun.ControlCompactMemory:
+			compactMemory()
 		}
+	}
+}
+
+// compactMemory has the kernel compact free memory into contiguous blocks,
+// so the balloon the host inflates next takes whole free pages.
+func compactMemory() {
+	if err := os.WriteFile("/proc/sys/vm/compact_memory", []byte("1"), 0o200); err != nil {
+		fmt.Fprintf(os.Stderr, "llmkube-init: compact memory: %v\n", err)
+	}
+}
+
+// reportMemory writes the guest's memory and the engine's RSS on the control
+// connection every guestrun.MemoryReportInterval, once the host connects.
+func (c *controlChannel) reportMemory(enginePID int) {
+	ticker := time.NewTicker(guestrun.MemoryReportInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		meminfo, err := os.ReadFile("/proc/meminfo")
 		if err != nil {
-			return
+			continue
 		}
+		engineStatus, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", enginePID))
+		memory, err := guestrun.ParseGuestMemory(string(meminfo), string(engineStatus))
+		if err != nil {
+			continue
+		}
+		c.mu.Lock()
+		if c.conn != nil {
+			_, _ = io.WriteString(c.conn, guestrun.ControlMemoryLine(memory))
+		}
+		c.mu.Unlock()
 	}
 }
 

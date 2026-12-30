@@ -171,6 +171,27 @@ header the agent cannot read, get `--cache-ram 0` and
 and the checkpoints it sets come out of the cache's share. Embedding and
 rerank services keep the `--cache-ram 0` their mode sets.
 
+### The guest's own view
+
+Every 5 seconds the guest's init reports its kernel's MemTotal, MemAvailable
+and Shmem (tmpfs, the root filesystem among it) and the engine's resident
+memory. The VM records the latest report in its state directory, and the
+agent reads it:
+
+- `llmkube_metal_agent_vm_guest_memory_total_bytes`,
+  `llmkube_metal_agent_vm_guest_memory_available_bytes` and
+  `llmkube_metal_agent_vm_guest_engine_rss_bytes`, labelled with the
+  service's name and namespace.
+- The `VMGuestMemoryPressure` condition on the InferenceService: True with
+  reason `GuestMemoryLow` while MemAvailable is under 10% of MemTotal or
+  under 256 MiB, False with `GuestMemoryNormal` otherwise.
+- A `VMGuestMemoryLow` Warning event when the guest turns low, at most every
+  10 minutes while it stays low. It names the engine's memory and what to
+  change before the guest kernel's OOM killer stops the engine: raise
+  `spec.resources.memory`, or lower `spec.contextSize` or `--cache-ram`.
+
+The watchdog's numbers are the host's cost of the VM; these are the guest's.
+
 ## Startup
 
 The first start of an image pulls it into `<state-dir>/vm/images`. The VM

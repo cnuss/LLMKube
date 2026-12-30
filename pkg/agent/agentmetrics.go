@@ -112,6 +112,30 @@ var (
 		[]string{"name"},
 	)
 
+	vmGuestMemoryTotalBytes = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "llmkube_metal_agent_vm_guest_memory_total_bytes",
+			Help: "A spec.executor vz engine's guest memory as its kernel reports it (MemTotal), in bytes.",
+		},
+		[]string{"name", "namespace"},
+	)
+
+	vmGuestMemoryAvailableBytes = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "llmkube_metal_agent_vm_guest_memory_available_bytes",
+			Help: "A spec.executor vz engine's available guest memory (MemAvailable), in bytes.",
+		},
+		[]string{"name", "namespace"},
+	)
+
+	vmGuestEngineRSSBytes = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "llmkube_metal_agent_vm_guest_engine_rss_bytes",
+			Help: "A spec.executor vz engine process's resident set size inside its guest, in bytes.",
+		},
+		[]string{"name", "namespace"},
+	)
+
 	memoryPressureLevelGauge = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "llmkube_metal_agent_memory_pressure_level",
@@ -275,6 +299,9 @@ var AgentCollectors = []prometheus.Collector{
 	systemMemoryAvailableBytes,
 	systemMemoryWiredBytes,
 	processFootprintBytes,
+	vmGuestMemoryTotalBytes,
+	vmGuestMemoryAvailableBytes,
+	vmGuestEngineRSSBytes,
 	memoryPressureLevelGauge,
 	evictionsTotal,
 	engineRecordErrorsTotal,
