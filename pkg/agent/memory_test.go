@@ -30,8 +30,8 @@ import (
 type mockMemoryProvider struct {
 	totalBytes, availableBytes, wiredBytes uint64
 	totalErr, availableErr, wiredErr       error
-	processRSS                             map[int]uint64
-	processRSSErr                          error
+	processFootprint                       map[int]uint64
+	processFootprintErr                    error
 }
 
 func (m *mockMemoryProvider) TotalMemory() (uint64, error) {
@@ -46,16 +46,16 @@ func (m *mockMemoryProvider) WiredMemory() (uint64, error) {
 	return m.wiredBytes, m.wiredErr
 }
 
-func (m *mockMemoryProvider) ProcessRSS(pid int) (uint64, error) {
-	if m.processRSSErr != nil {
-		return 0, m.processRSSErr
+func (m *mockMemoryProvider) ProcessFootprint(pid int) (uint64, error) {
+	if m.processFootprintErr != nil {
+		return 0, m.processFootprintErr
 	}
-	if m.processRSS != nil {
-		if v, ok := m.processRSS[pid]; ok {
+	if m.processFootprint != nil {
+		if v, ok := m.processFootprint[pid]; ok {
 			return v, nil
 		}
 	}
-	return 0, fmt.Errorf("no RSS for pid %d", pid)
+	return 0, fmt.Errorf("no footprint for pid %d", pid)
 }
 
 // TestEstimateModelMemory_ProducerBytesDeriveLengths covers the derive path

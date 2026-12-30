@@ -87,8 +87,10 @@ elsewhere.
 ## While models run: the watchdog
 
 Every `--memory-watchdog-interval` (10 seconds by default; `0` turns it off)
-the watchdog samples host memory and each managed process's resident set
-size (RSS):
+the watchdog samples host memory and each managed process's memory
+footprint. On macOS that is the process's phys_footprint, the number Activity
+Monitor shows, which counts the GPU memory a Metal engine allocates and RSS
+leaves out; on Linux it is the process's resident set size (RSS):
 
 - **Pressure level.** When available memory falls below
   `--memory-pressure-warning` (default `0.20` of total) the level is Warning;
@@ -99,7 +101,7 @@ size (RSS):
   eviction, and an Event on each change of level, so `kubectl describe isvc`
   shows it without Prometheus.
 - **Friendly-fire guard.** Even at Critical, the watchdog does not evict
-  unless LLMKube's processes hold more than 50% of the system's RSS. If
+  unless LLMKube's processes hold more than 50% of the system's memory. If
   something else is eating the memory, stopping a model would not fix it.
   The refusal is counted in
   `llmkube_metal_agent_evictions_skipped_total{reason="below_guard"}`, so
@@ -117,7 +119,7 @@ the guard, the watchdog picks a target by these rules, in order:
 3. **Opt-outs.** Services with `spec.evictionProtection: true` are skipped.
 4. **Lowest `spec.priority`.** The same scale used for GPU scheduling, from
    lowest to highest: `batch`, `low`, `normal`, `high`, `critical`.
-5. **Ties.** The largest RSS, then the oldest start.
+5. **Ties.** The largest footprint, then the oldest start.
 
 An evicted service stays stopped until pressure returns to Normal, so the
 controller cannot start it again into the same pressure. Once pressure is
@@ -168,4 +170,4 @@ The agent serves these on `127.0.0.1:9090/metrics` on the Mac. The
 | `llmkube_metal_agent_memory_pressure_level` | gauge | 0 Normal, 1 Warning, 2 Critical. Page on Critical: host memory is under stress. |
 | `llmkube_metal_agent_evictions_total` | counter | Services stopped by the watchdog. A non-zero rate means it is pruning under pressure. |
 | `llmkube_metal_agent_evictions_skipped_total{reason}` | counter | Why an eviction did not happen: `disabled`, `below_guard`, `empty`, `floor`, `all_protected` or `runtime_ineligible`. |
-| `llmkube_metal_agent_process_rss_bytes` | gauge | Resident set size per managed process, for capacity planning and spotting the model that is growing. |
+| `llmkube_metal_agent_process_rss_bytes` | gauge | Memory footprint per managed process (phys_footprint on macOS, RSS on Linux), for capacity planning and spotting the model that is growing. |

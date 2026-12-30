@@ -38,7 +38,7 @@ func TestAgentMetricsRegistered(t *testing.T) {
 		{"llmkube_metal_agent_memory_estimated_bytes", memoryEstimatedBytes},
 		{"llmkube_metal_agent_system_memory_available_bytes", systemMemoryAvailableBytes},
 		{"llmkube_metal_agent_system_memory_wired_bytes", systemMemoryWiredBytes},
-		{"llmkube_metal_agent_process_rss_bytes", processRSSBytes},
+		{"llmkube_metal_agent_process_rss_bytes", processFootprintBytes},
 		{"llmkube_metal_agent_memory_pressure_level", memoryPressureLevelGauge},
 		{"llmkube_metal_agent_evictions_total", evictionsTotal},
 		{"llmkube_metal_agent_watch_model_lookup_failing_services", watchModelLookupFailingServices},

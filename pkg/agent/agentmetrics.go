@@ -101,10 +101,13 @@ var (
 		},
 	)
 
-	processRSSBytes = prometheus.NewGaugeVec(
+	// processFootprintBytes keeps the process_rss_bytes name dashboards
+	// query.
+	processFootprintBytes = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "llmkube_metal_agent_process_rss_bytes",
-			Help: "Actual resident set size per managed process in bytes.",
+			Help: "Memory footprint per managed process in bytes: phys_footprint on macOS, " +
+				"GPU memory included, and resident set size on Linux.",
 		},
 		[]string{"name"},
 	)
@@ -143,7 +146,7 @@ var (
 			Name: "llmkube_metal_agent_evictions_skipped_total",
 			Help: "Total number of times the watchdog wanted to evict but did not. " +
 				"Reasons: 'disabled' (eviction CLI flag off), 'below_guard' (LLMKube " +
-				"not responsible for >50% of system RSS), 'floor' (would have left " +
+				"processes hold under 50% of system memory), 'floor' (would have left " +
 				"zero managed processes), 'all_protected' (every candidate has " +
 				"EvictionProtection=true), 'empty' (no managed processes), " +
 				"'runtime_ineligible' (every managed process is on a shared daemon, " +
@@ -271,7 +274,7 @@ var AgentCollectors = []prometheus.Collector{
 	memoryEstimatedBytes,
 	systemMemoryAvailableBytes,
 	systemMemoryWiredBytes,
-	processRSSBytes,
+	processFootprintBytes,
 	memoryPressureLevelGauge,
 	evictionsTotal,
 	engineRecordErrorsTotal,

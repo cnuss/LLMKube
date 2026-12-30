@@ -65,7 +65,7 @@ const SkipReasonRuntimeIneligible = "runtime_ineligible"
 //     high < critical). Reuses the existing Priority field; see priority.go
 //     for the rationale on conflating GPU-scheduling priority with eviction
 //     priority.
-//  5. Tie-break by largest RSS so we free the most memory per eviction.
+//  5. Tie-break by largest footprint so we free the most memory per eviction.
 //  6. Final tie-break by oldest StartedAt so the choice is deterministic
 //     across runs and the most recently started process gets the benefit of
 //     the doubt.
@@ -73,7 +73,7 @@ const SkipReasonRuntimeIneligible = "runtime_ineligible"
 // Returns (nil, "all_protected") when every managed process is either
 // non-llama-server or has EvictionProtection=true. Returns (nil, "empty")
 // when the input map is empty or nil.
-func pickEvictionTarget(processes map[string]*ManagedProcess, rss map[string]uint64) (*ManagedProcess, string) {
+func pickEvictionTarget(processes map[string]*ManagedProcess, footprints map[string]uint64) (*ManagedProcess, string) {
 	if len(processes) == 0 {
 		return nil, SkipReasonEmpty
 	}
@@ -122,11 +122,11 @@ func pickEvictionTarget(processes map[string]*ManagedProcess, rss map[string]uin
 		if wi != wj {
 			return wi < wj
 		}
-		// Rule 5: larger RSS first (we want to free more memory).
-		ri := rss[managedProcessRSSKey(pi)]
-		rj := rss[managedProcessRSSKey(pj)]
-		if ri != rj {
-			return ri > rj
+		// Rule 5: larger footprint first (we want to free more memory).
+		fi := footprints[managedProcessFootprintKey(pi)]
+		fj := footprints[managedProcessFootprintKey(pj)]
+		if fi != fj {
+			return fi > fj
 		}
 		// Rule 6: oldest StartedAt first (deterministic tie-break).
 		return pi.StartedAt.Before(pj.StartedAt)
@@ -135,12 +135,12 @@ func pickEvictionTarget(processes map[string]*ManagedProcess, rss map[string]uin
 	return candidates[0], ""
 }
 
-// managedProcessRSSKey returns the key used to look up a process's RSS in the
-// MemoryStats.ProcessRSS map: the process's InferenceService name, which is
+// managedProcessFootprintKey returns the key used to look up a process's
+// footprint in the MemoryStats.ProcessFootprint map: the process's InferenceService name, which is
 // what the watchdog keys it by (processMemInfoSnapshot hands it each
 // process's Name). Two services with the same name in different namespaces
 // share one entry there. If the watchdog changes its key, change it here.
-func managedProcessRSSKey(p *ManagedProcess) string {
+func managedProcessFootprintKey(p *ManagedProcess) string {
 	if p == nil {
 		return ""
 	}
@@ -148,9 +148,9 @@ func managedProcessRSSKey(p *ManagedProcess) string {
 }
 
 // shouldEvict returns true when the watchdog's pressure level warrants
-// eviction AND the metal agent is responsible for >50% of the system's
-// total RSS (the "don't friendly-fire when pressure comes from non-LLMKube
-// workloads" guard).
+// eviction AND the metal agent's processes' footprint is >50% of the
+// system's total memory (the "don't friendly-fire when pressure comes from
+// non-LLMKube workloads" guard).
 //
 // Without this guard, a build job, an IDE, or a browser process spiking
 // system memory would cause us to evict production llama-server processes
@@ -167,6 +167,6 @@ func shouldEvict(level MemoryPressureLevel, stats MemoryStats, evictionEnabled b
 		// stats snapshot; refuse to evict rather than panic.
 		return false
 	}
-	rssShare := float64(stats.TotalRSS) / float64(stats.TotalMemory)
-	return rssShare > 0.5
+	footprintShare := float64(stats.TotalFootprint) / float64(stats.TotalMemory)
+	return footprintShare > 0.5
 }

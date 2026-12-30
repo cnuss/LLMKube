@@ -74,10 +74,10 @@ func TestEnsureProcess_RefreshesEvictionPolicyWithoutRespawn(t *testing.T) {
 		Runtime: runtimeLlamaServer, Priority: "high",
 	}
 	f.agent.mu.Unlock()
-	rss := map[string]uint64{}
+	footprints := map[string]uint64{}
 
 	f.agent.mu.RLock()
-	target, _ := pickEvictionTarget(f.agent.processes, rss)
+	target, _ := pickEvictionTarget(f.agent.processes, footprints)
 	f.agent.mu.RUnlock()
 	if target == nil || target.Name != "protect-me" {
 		t.Fatalf("eviction target before the edit = %+v, want protect-me (normal priority, unprotected)", target)
@@ -94,7 +94,7 @@ func TestEnsureProcess_RefreshesEvictionPolicyWithoutRespawn(t *testing.T) {
 		t.Fatalf("starts after an eviction-policy edit = %d, want 0", got)
 	}
 	f.agent.mu.RLock()
-	target, _ = pickEvictionTarget(f.agent.processes, rss)
+	target, _ = pickEvictionTarget(f.agent.processes, footprints)
 	f.agent.mu.RUnlock()
 	if target == nil || target.Name != "other" {
 		t.Errorf("eviction target after protecting protect-me = %+v, want other", target)
@@ -288,8 +288,8 @@ func TestHandleMemoryPressure_RefreshDuringTickIsNotARace(t *testing.T) {
 			EvictionProtection: true, Runtime: runtimeLlamaServer,
 		}
 	}
-	stats := MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30,
-		ProcessRSS: map[string]uint64{"svc-a": 40 << 30, "svc-b": 40 << 30}}
+	stats := MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
+		ProcessFootprint: map[string]uint64{"svc-a": 40 << 30, "svc-b": 40 << 30}}
 
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {

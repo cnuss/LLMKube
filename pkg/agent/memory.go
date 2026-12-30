@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -67,6 +68,19 @@ type MemoryProvider interface {
 	TotalMemory() (uint64, error)
 	AvailableMemory() (uint64, error)
 	WiredMemory() (uint64, error)
+	// ProcessFootprint is the memory pid holds, in bytes: its phys_footprint
+	// on macOS, which counts the GPU memory of a Metal engine that RSS leaves
+	// out, and its VmRSS on Linux.
+	ProcessFootprint(pid int) (uint64, error)
+}
+
+// errFootprintNotPermitted is ProcessFootprint's error for a process whose
+// footprint the agent may not read: another user's, without root.
+var errFootprintNotPermitted = errors.New("not permitted to read the process's memory footprint")
+
+// processRSSProvider is a MemoryProvider that can measure a process by its
+// RSS, for a process whose footprint is errFootprintNotPermitted.
+type processRSSProvider interface {
 	ProcessRSS(pid int) (uint64, error)
 }
 

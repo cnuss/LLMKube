@@ -183,9 +183,9 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 		if level != MemoryPressureNormal {
 			eventType = corev1.EventTypeWarning
 		}
-		eventMsg := fmt.Sprintf("MemoryPressure transitioned from %s to %s (totalRSS=%s of %s)",
+		eventMsg := fmt.Sprintf("MemoryPressure transitioned from %s to %s (totalFootprint=%s of %s)",
 			previous.String(), level.String(),
-			formatMemory(stats.TotalRSS), formatMemory(stats.TotalMemory),
+			formatMemory(stats.TotalFootprint), formatMemory(stats.TotalMemory),
 		)
 		for _, p := range snapshot {
 			a.emitInferenceEvent(ctx, p, eventType,
@@ -211,28 +211,28 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 		return
 	}
 	if !shouldEvict(level, stats, a.config.EvictionEnabled) {
-		// Either not Critical or below the 50% RSS friendly-fire guard.
+		// Either not Critical or below the 50% footprint friendly-fire guard.
 		// Only the Critical+below-guard case is interesting; non-Critical
 		// is the watchdog's normal observation, not a refusal.
 		if level == MemoryPressureCritical {
 			evictionsSkippedTotal.WithLabelValues("below_guard").Inc()
 			a.emitEvictionSkippedAcrossManaged(ctx, snapshot, "below_guard",
 				fmt.Sprintf(
-					"watchdog at Critical but managed processes hold less than 50%% of system RSS "+
-						"(totalRSS=%s of %s); refusing friendly fire",
-					formatMemory(stats.TotalRSS), formatMemory(stats.TotalMemory)))
+					"watchdog at Critical but managed processes hold less than 50%% of system memory "+
+						"(totalFootprint=%s of %s); refusing friendly fire",
+					formatMemory(stats.TotalFootprint), formatMemory(stats.TotalMemory)))
 		}
 		return
 	}
-	target, skipReason := pickEvictionTarget(snapshot, stats.ProcessRSS)
+	target, skipReason := pickEvictionTarget(snapshot, stats.ProcessFootprint)
 	if target == nil {
 		evictionsSkippedTotal.WithLabelValues(skipReason).Inc()
 		a.logger.Warnw("memory critical but no eligible eviction target found",
 			"managed", len(snapshot), "reason", skipReason)
 		a.emitEvictionSkippedAcrossManaged(ctx, snapshot, skipReason,
-			fmt.Sprintf("eviction skipped: reason=%s (managed=%d, totalRSS=%s of %s)",
+			fmt.Sprintf("eviction skipped: reason=%s (managed=%d, totalFootprint=%s of %s)",
 				skipReason, len(snapshot),
-				formatMemory(stats.TotalRSS), formatMemory(stats.TotalMemory)))
+				formatMemory(stats.TotalFootprint), formatMemory(stats.TotalMemory)))
 		return
 	}
 
@@ -240,25 +240,25 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 	a.logger.Warnw("evicting process under critical memory pressure",
 		"key", key,
 		"priority", target.Priority,
-		"totalRSS", formatMemory(stats.TotalRSS),
+		"totalFootprint", formatMemory(stats.TotalFootprint),
 		"totalMemory", formatMemory(stats.TotalMemory),
 	)
 
 	// Mark blocked BEFORE deleteProcess so a controller event arriving
 	// during the (potentially slow) process teardown does not race ahead
-	// and respawn it. Record its RSS so a restart can wait for room to take
+	// and respawn it. Record its footprint so a restart can wait for room to take
 	// that memory back, and when the restart backoff allows the next one.
 	a.mu.Lock()
 	a.pressureBlocked[key] = evictedService{
-		rss:       stats.ProcessRSS[managedProcessRSSKey(target)],
+		footprint: stats.ProcessFootprint[managedProcessFootprintKey(target)],
 		notBefore: a.nextEvictedRestartLocked(key),
 	}
 	delete(a.pressureRestarting, key)
 	a.mu.Unlock()
 
 	if err := a.updateMemoryPressureCondition(ctx, target, MemoryPressureCritical,
-		fmt.Sprintf("Evicted by memory watchdog: total RSS %s of %s",
-			formatMemory(stats.TotalRSS), formatMemory(stats.TotalMemory)),
+		fmt.Sprintf("Evicted by memory watchdog: total footprint %s of %s",
+			formatMemory(stats.TotalFootprint), formatMemory(stats.TotalMemory)),
 	); err != nil {
 		a.logger.Warnw("failed to mark evicted condition", "key", key, "error", err)
 	}
@@ -291,9 +291,9 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 	evictionsTotal.Inc()
 
 	a.emitInferenceEvent(ctx, target, corev1.EventTypeWarning, EventReasonEvicted,
-		"Process evicted to relieve memory pressure (priority=%s, totalRSS=%s of %s)",
+		"Process evicted to relieve memory pressure (priority=%s, totalFootprint=%s of %s)",
 		target.Priority,
-		formatMemory(stats.TotalRSS), formatMemory(stats.TotalMemory),
+		formatMemory(stats.TotalFootprint), formatMemory(stats.TotalMemory),
 	)
 }
 

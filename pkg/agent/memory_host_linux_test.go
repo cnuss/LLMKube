@@ -55,7 +55,7 @@ func TestHostMemoryProviderReadsThisHost(t *testing.T) {
 	if _, err := p.WiredMemory(); err != nil {
 		t.Errorf("WiredMemory: %v", err)
 	}
-	if rss, err := p.ProcessRSS(os.Getpid()); err != nil || rss == 0 {
-		t.Errorf("ProcessRSS(self) = %d, %v; want > 0", rss, err)
+	if footprint, err := p.ProcessFootprint(os.Getpid()); err != nil || footprint == 0 {
+		t.Errorf("ProcessFootprint(self) = %d, %v; want > 0", footprint, err)
 	}
 }

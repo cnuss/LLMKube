@@ -50,7 +50,7 @@ func TestPickEvictionTarget_LowestPriorityFirst(t *testing.T) {
 	}
 }
 
-func TestPickEvictionTarget_TieBreakByRSS(t *testing.T) {
+func TestPickEvictionTarget_TieBreakByFootprint(t *testing.T) {
 	processes := map[string]*ManagedProcess{
 		"default/small": {
 			Name: "small", Namespace: "default", Priority: "normal",
@@ -61,22 +61,22 @@ func TestPickEvictionTarget_TieBreakByRSS(t *testing.T) {
 			ModelPath: "/models/large.gguf", StartedAt: time.Now(),
 		},
 	}
-	rss := map[string]uint64{
+	footprints := map[string]uint64{
 		"small": 1 << 30,
 		"large": 10 << 30,
 	}
-	target, _ := pickEvictionTarget(processes, rss)
+	target, _ := pickEvictionTarget(processes, footprints)
 	if target == nil || target.Name != "large" {
-		t.Errorf("expected eviction of larger-RSS process %q, got %v", "large", target)
+		t.Errorf("expected eviction of larger-footprint process %q, got %v", "large", target)
 	}
 }
 
-// TestPickEvictionTarget_TieBreakUsesWatchdogRSS feeds the selector the RSS map
-// the watchdog itself produces, not one built to match the selector's key: it
-// used to look RSS up by model file name while the watchdog keys it by
-// process name, so the RSS tie-break never matched and the older process was
-// always picked.
-func TestPickEvictionTarget_TieBreakUsesWatchdogRSS(t *testing.T) {
+// TestPickEvictionTarget_TieBreakUsesWatchdogFootprint feeds the selector the
+// footprint map the watchdog itself produces, not one built to match the
+// selector's key: it used to look the number up by model file name while the
+// watchdog keys it by process name, so the tie-break never matched and the
+// older process was always picked.
+func TestPickEvictionTarget_TieBreakUsesWatchdogFootprint(t *testing.T) {
 	a := &MetalAgent{processes: map[string]*ManagedProcess{
 		"default/small": {
 			Name: "small", Namespace: "default", Priority: "normal", PID: 101,
@@ -89,17 +89,17 @@ func TestPickEvictionTarget_TieBreakUsesWatchdogRSS(t *testing.T) {
 	}}
 	provider := &mockMemoryProvider{
 		totalBytes: 64 << 30, availableBytes: 2 << 30,
-		processRSS: map[int]uint64{101: 1 << 30, 102: 10 << 30},
+		processFootprint: map[int]uint64{101: 1 << 30, 102: 10 << 30},
 	}
 	var stats MemoryStats
 	w := NewMemoryWatchdog(provider, a.processMemInfoSnapshot,
 		func(_ MemoryPressureLevel, s MemoryStats) { stats = s }, defaultTestConfig(), testLogger())
 	w.sample()
 
-	target, _ := pickEvictionTarget(a.processes, stats.ProcessRSS)
+	target, _ := pickEvictionTarget(a.processes, stats.ProcessFootprint)
 	if target == nil || target.Name != "large" {
-		t.Errorf("evicted %v, want the larger-RSS process %q (RSS from the watchdog: %v)",
-			target, "large", stats.ProcessRSS)
+		t.Errorf("evicted %v, want the larger-footprint process %q (footprint from the watchdog: %v)",
+			target, "large", stats.ProcessFootprint)
 	}
 }
 
@@ -116,10 +116,10 @@ func TestPickEvictionTarget_TieBreakByStartedAt(t *testing.T) {
 			ModelPath: "/models/m.gguf", StartedAt: newer,
 		},
 	}
-	// Same priority and the same RSS, so the tie-break should pick the older
+	// Same priority and the same footprint, so the tie-break should pick the older
 	// one.
-	rss := map[string]uint64{"older": 5 << 30, "newer": 5 << 30}
-	target, _ := pickEvictionTarget(processes, rss)
+	footprints := map[string]uint64{"older": 5 << 30, "newer": 5 << 30}
+	target, _ := pickEvictionTarget(processes, footprints)
 	if target == nil || target.Name != "older" {
 		t.Errorf("expected eviction of older process, got %v", target)
 	}
@@ -265,7 +265,7 @@ func TestPickEvictionTarget_UnknownPriorityTreatedAsNormal(t *testing.T) {
 		},
 	}
 	// A garbage value is treated as "normal", same priority as "normal",
-	// so the tie-break (larger RSS, then older) picks "normal" because it
+	// so the tie-break (larger footprint, then older) picks "normal" because it
 	// started earlier.
 	target, _ := pickEvictionTarget(processes, nil)
 	if target == nil {
@@ -277,14 +277,14 @@ func TestPickEvictionTarget_UnknownPriorityTreatedAsNormal(t *testing.T) {
 }
 
 func TestShouldEvict_DisabledByConfig(t *testing.T) {
-	stats := MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30}
+	stats := MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30}
 	if shouldEvict(MemoryPressureCritical, stats, false) {
 		t.Error("eviction must be disabled when EvictionEnabled is false")
 	}
 }
 
 func TestShouldEvict_AtWarningOnly(t *testing.T) {
-	stats := MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30}
+	stats := MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30}
 	if shouldEvict(MemoryPressureWarning, stats, true) {
 		t.Error("eviction must not fire at Warning level (only Critical)")
 	}
@@ -295,22 +295,22 @@ func TestShouldEvict_AtWarningOnly(t *testing.T) {
 
 func TestShouldEvict_BelowFiftyPercentGuard(t *testing.T) {
 	// LLMKube using only 30% of system memory; pressure is from somewhere else.
-	stats := MemoryStats{TotalMemory: 100 << 30, TotalRSS: 30 << 30}
+	stats := MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 30 << 30}
 	if shouldEvict(MemoryPressureCritical, stats, true) {
-		t.Error("eviction must not fire when LLMKube is below 50% of total RSS")
+		t.Error("eviction must not fire when LLMKube is below 50% of total memory")
 	}
 }
 
 func TestShouldEvict_AboveGuardAtCritical(t *testing.T) {
-	stats := MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30}
+	stats := MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30}
 	if !shouldEvict(MemoryPressureCritical, stats, true) {
-		t.Error("eviction must fire when EvictionEnabled, Critical, and >50% RSS")
+		t.Error("eviction must fire when EvictionEnabled, Critical, and >50% of memory")
 	}
 }
 
 func TestShouldEvict_ZeroTotalMemoryDefensiveGuard(t *testing.T) {
 	// A bad provider snapshot should not panic or trigger eviction.
-	stats := MemoryStats{TotalMemory: 0, TotalRSS: 100 << 30}
+	stats := MemoryStats{TotalMemory: 0, TotalFootprint: 100 << 30}
 	if shouldEvict(MemoryPressureCritical, stats, true) {
 		t.Error("zero TotalMemory must defensively return false")
 	}

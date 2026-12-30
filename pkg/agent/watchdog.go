@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.uber.org/zap"
@@ -35,10 +36,13 @@ type MemoryStats struct {
 	TotalMemory     uint64
 	AvailableMemory uint64
 	WiredMemory     uint64
-	ProcessRSS      map[string]uint64 // keyed by process name
-	TotalRSS        uint64
+	// ProcessFootprint is each managed process's MemoryProvider.ProcessFootprint,
+	// keyed by process name.
+	ProcessFootprint map[string]uint64
+	TotalFootprint   uint64
 	// UnattributedVMs names VM engines whose guest memory could not be
-	// found: their ProcessRSS and TotalRSS hold the VM process alone.
+	// found: their ProcessFootprint and TotalFootprint hold the VM process
+	// alone.
 	UnattributedVMs []string
 	PressureLevel   MemoryPressureLevel
 }
@@ -50,7 +54,7 @@ type MemoryStats struct {
 // services.
 const normalSamplesBeforeRecovery = 3
 
-// MemoryWatchdog periodically samples system memory and per-process RSS,
+// MemoryWatchdog periodically samples system memory and per-process footprint,
 // computes a pressure level, and updates Prometheus metrics. It calls
 // onPressure on every sample at Warning or above, and with Normal once
 // normalSamplesBeforeRecovery consecutive samples have been Normal after a
@@ -75,9 +79,12 @@ type MemoryWatchdog struct {
 	// unattributedLogged holds the VM processes whose missing guest memory
 	// was logged, so it is logged once per process.
 	unattributedLogged map[int]bool
+	// rssFallbackLogged holds the processes measured by their RSS because
+	// their footprint was errFootprintNotPermitted, so each is logged once.
+	rssFallbackLogged map[int]bool
 }
 
-// processMemInfo is the minimal info needed to sample a process's RSS.
+// processMemInfo is the minimal info needed to sample a process's footprint.
 type processMemInfo struct {
 	Name string
 	PID  int
@@ -121,7 +128,7 @@ func (w *MemoryWatchdog) Run(ctx context.Context) {
 // sample performs one memory check cycle.
 func (w *MemoryWatchdog) sample() {
 	stats := MemoryStats{
-		ProcessRSS: make(map[string]uint64),
+		ProcessFootprint: make(map[string]uint64),
 	}
 
 	total, err := w.provider.TotalMemory()
@@ -148,27 +155,26 @@ func (w *MemoryWatchdog) sample() {
 		systemMemoryWiredBytes.Set(float64(wired))
 	}
 
-	// Sample per-process RSS
 	processes := w.processes()
 	guestProcesses := w.vmGuestProcesses(processes)
 	for _, p := range processes {
-		rss, rssErr := w.provider.ProcessRSS(p.PID)
-		if rssErr != nil {
-			w.logger.Debugw("watchdog: failed to get process RSS",
-				"name", p.Name, "pid", p.PID, "error", rssErr)
+		footprint, footprintErr := w.processFootprint(p.PID)
+		if footprintErr != nil {
+			w.logger.Debugw("watchdog: failed to get process footprint",
+				"name", p.Name, "pid", p.PID, "error", footprintErr)
 			continue
 		}
 		if p.VM {
-			guestRSS, attributed := w.vmGuestRSS(p, guestProcesses)
+			guestFootprint, attributed := w.vmGuestFootprint(p, guestProcesses)
 			if attributed {
-				rss += guestRSS
+				footprint += guestFootprint
 			} else {
 				stats.UnattributedVMs = append(stats.UnattributedVMs, p.Name)
 			}
 		}
-		stats.ProcessRSS[p.Name] = rss
-		stats.TotalRSS += rss
-		processRSSBytes.WithLabelValues(p.Name).Set(float64(rss))
+		stats.ProcessFootprint[p.Name] = footprint
+		stats.TotalFootprint += footprint
+		processFootprintBytes.WithLabelValues(p.Name).Set(float64(footprint))
 	}
 
 	// Without available memory the level is unknown: computing it from a
@@ -193,7 +199,7 @@ func (w *MemoryWatchdog) sample() {
 			"available", formatMemory(stats.AvailableMemory),
 			"total", formatMemory(stats.TotalMemory),
 			"wired", formatMemory(stats.WiredMemory),
-			"totalRSS", formatMemory(stats.TotalRSS),
+			"totalFootprint", formatMemory(stats.TotalFootprint),
 			"unattributedVMs", stats.UnattributedVMs,
 		)
 		if w.onPressure != nil {
@@ -266,21 +272,23 @@ func (w *MemoryWatchdog) vmGuestProcesses(processes []processMemInfo) map[int][]
 	return guests
 }
 
-// vmGuestRSS is the RSS of the VM engine p's VirtualMachine service
-// processes; attributed is false when none was found or one could not be
-// read, which is logged once per VM process.
-func (w *MemoryWatchdog) vmGuestRSS(p processMemInfo, guestProcesses map[int][]int) (rss uint64, attributed bool) {
+// vmGuestFootprint is the footprint of the VM engine p's VirtualMachine
+// service processes; attributed is false when none was found or one could
+// not be read, which is logged once per VM process.
+func (w *MemoryWatchdog) vmGuestFootprint(
+	p processMemInfo, guestProcesses map[int][]int,
+) (footprint uint64, attributed bool) {
 	services := guestProcesses[p.PID]
 	for _, service := range services {
-		serviceRSS, err := w.provider.ProcessRSS(service)
+		serviceFootprint, err := w.processFootprint(service)
 		if err != nil {
 			services = nil
 			break
 		}
-		rss += serviceRSS
+		footprint += serviceFootprint
 	}
 	if len(services) > 0 {
-		return rss, true
+		return footprint, true
 	}
 	if w.unattributedLogged == nil {
 		w.unattributedLogged = map[int]bool{}
@@ -291,4 +299,32 @@ func (w *MemoryWatchdog) vmGuestRSS(p processMemInfo, guestProcesses map[int][]i
 			"its guest memory is not counted", "name", p.Name, "pid", p.PID)
 	}
 	return 0, false
+}
+
+// processFootprint is the provider's ProcessFootprint of pid. A process whose
+// footprint is errFootprintNotPermitted is measured by its RSS, when the
+// provider has it, which leaves out its GPU memory; that is logged once per
+// process.
+func (w *MemoryWatchdog) processFootprint(pid int) (uint64, error) {
+	footprint, err := w.provider.ProcessFootprint(pid)
+	if !errors.Is(err, errFootprintNotPermitted) {
+		return footprint, err
+	}
+	rssProvider, ok := w.provider.(processRSSProvider)
+	if !ok {
+		return 0, err
+	}
+	rss, rssErr := rssProvider.ProcessRSS(pid)
+	if rssErr != nil {
+		return 0, errors.Join(err, rssErr)
+	}
+	if w.rssFallbackLogged == nil {
+		w.rssFallbackLogged = map[int]bool{}
+	}
+	if !w.rssFallbackLogged[pid] {
+		w.rssFallbackLogged[pid] = true
+		w.logger.Warnw("watchdog: measuring a process by its RSS, which leaves out its GPU memory",
+			"pid", pid, "error", err)
+	}
+	return rss, nil
 }

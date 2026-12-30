@@ -248,8 +248,8 @@ func (p *LinuxMemoryProvider) WiredMemory() (uint64, error) {
 	return p.meminfoField("Mlocked")
 }
 
-// ProcessRSS is VmRSS from /proc/<pid>/status.
-func (p *LinuxMemoryProvider) ProcessRSS(pid int) (uint64, error) {
+// ProcessFootprint is VmRSS from /proc/<pid>/status.
+func (p *LinuxMemoryProvider) ProcessFootprint(pid int) (uint64, error) {
 	data, err := os.ReadFile(p.procPath(strconv.Itoa(pid), "status"))
 	if err != nil {
 		return 0, fmt.Errorf("rss for pid %d: %w", pid, err)

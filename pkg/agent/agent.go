@@ -435,7 +435,7 @@ type MetalAgent struct {
 	pressureBlocked map[string]evictedService
 	// pressureRestarting holds evicted services whose restart is queued
 	// (queueRestart), until their engine is running or the restart is
-	// cancelled. Their RSS stays reserved against the headroom meanwhile.
+	// cancelled. Their footprint stays reserved against the headroom meanwhile.
 	pressureRestarting map[string]evictedService
 	// evictionBackoff is the restart backoff of services restarted after an
 	// eviction (see nextEvictedRestartLocked).
@@ -2228,6 +2228,16 @@ func (a *MetalAgent) markStopped(ctx context.Context, isvc *inferencev1alpha1.In
 		Name:      isvc.Name,
 	}, fresh); err != nil {
 		return fmt.Errorf("fetch InferenceService for status patch: %w", err)
+	}
+
+	// The stop was decided from the watch event's copy. A service no longer
+	// stopped in the re-fetched spec gets no stopped status; the requeue
+	// delivers it to the start path.
+	if !isvcStopped(fresh) {
+		a.logger.Infow("InferenceService resumed before its stopped status was written; requeued to start",
+			"namespace", fresh.Namespace, "name", fresh.Name)
+		a.requeue(types.NamespacedName{Namespace: fresh.Namespace, Name: fresh.Name}.String())
+		return nil
 	}
 
 	// Branch the status text on the cause, using the re-fetched spec as

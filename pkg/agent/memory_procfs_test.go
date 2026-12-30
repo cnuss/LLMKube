@@ -66,7 +66,7 @@ func TestLinuxMemoryProvider(t *testing.T) {
 		"total":     {p.TotalMemory, 8245328 * 1024},
 		"available": {p.AvailableMemory, 7012340 * 1024},
 		"wired":     {p.WiredMemory, 16384 * 1024},
-		"rss":       {func() (uint64, error) { return p.ProcessRSS(42) }, 204800 * 1024},
+		"footprint": {func() (uint64, error) { return p.ProcessFootprint(42) }, 204800 * 1024},
 	} {
 		got, err := tc.fn()
 		if err != nil || got != tc.want {
@@ -74,11 +74,11 @@ func TestLinuxMemoryProvider(t *testing.T) {
 		}
 	}
 
-	if _, err := p.ProcessRSS(43); err == nil {
-		t.Error("rss of a process without VmRSS: want an error, not zero")
+	if _, err := p.ProcessFootprint(43); err == nil {
+		t.Error("footprint of a process without VmRSS: want an error, not zero")
 	}
-	if _, err := p.ProcessRSS(99); err == nil {
-		t.Error("rss of a missing process: want an error")
+	if _, err := p.ProcessFootprint(99); err == nil {
+		t.Error("footprint of a missing process: want an error")
 	}
 }
 

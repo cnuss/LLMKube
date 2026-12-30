@@ -96,7 +96,7 @@ func TestHandleMemoryPressure_ConditionPatchedOnTransition(t *testing.T) {
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureWarning, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 25 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 25 << 30,
 	})
 
 	got := &inferencev1alpha1.InferenceService{}
@@ -129,7 +129,7 @@ func TestHandleMemoryPressure_NoEvictionAtWarning(t *testing.T) {
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureWarning, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 80 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
 	})
 
 	a.mu.RLock()
@@ -144,7 +144,7 @@ func TestHandleMemoryPressure_NoEvictionAtWarning(t *testing.T) {
 
 // TestHandleMemoryPressure_EvictionBlockedBelowGuard verifies the
 // friendly-fire guard: even under Critical pressure, we will not evict if
-// LLMKube is using less than 50% of system RSS.
+// LLMKube is using less than 50% of system footprint.
 func TestHandleMemoryPressure_EvictionBlockedBelowGuard(t *testing.T) {
 	isvc := newPressureTestISvc("svc-a", "low")
 	a := newPressureTestAgent(t, isvc)
@@ -156,13 +156,13 @@ func TestHandleMemoryPressure_EvictionBlockedBelowGuard(t *testing.T) {
 
 	// 30% of total — pressure is from somewhere else, not us.
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 30 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 30 << 30,
 	})
 
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if len(a.pressureBlocked) != 0 {
-		t.Errorf("must not evict below 50%% RSS guard, got %d blocked", len(a.pressureBlocked))
+		t.Errorf("must not evict below 50%% footprint guard, got %d blocked", len(a.pressureBlocked))
 	}
 }
 
@@ -180,8 +180,8 @@ func (stubExecutor) StopProcess(_ int) error { return nil }
 // end-to-end test for the eviction path: guard satisfied, EvictionEnabled
 // true, multiple priorities — verifies the lowest-priority process is the
 // one removed from the managed map and the key lands in pressureBlocked so
-// a subsequent ensureProcess will not respawn it, with its RSS recorded so a
-// restart can wait for room to take that memory back.
+// a subsequent ensureProcess will not respawn it, with its footprint recorded
+// so a restart can wait for room to take that memory back.
 func TestHandleMemoryPressure_EvictsLowestPriorityWhenEnabledAndAboveGuard(t *testing.T) {
 	low := newPressureTestISvc("svc-low", "low")
 	high := newPressureTestISvc("svc-high", "high")
@@ -200,8 +200,8 @@ func TestHandleMemoryPressure_EvictsLowestPriorityWhenEnabledAndAboveGuard(t *te
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 80 << 30,
-		ProcessRSS: map[string]uint64{"svc-low": 30 << 30, "svc-high": 50 << 30},
+		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
+		ProcessFootprint: map[string]uint64{"svc-low": 30 << 30, "svc-high": 50 << 30},
 	})
 
 	a.mu.RLock()
@@ -216,8 +216,9 @@ func TestHandleMemoryPressure_EvictsLowestPriorityWhenEnabledAndAboveGuard(t *te
 	if !blocked {
 		t.Error("evicted key must be in pressureBlocked to prevent respawn")
 	}
-	if evicted.rss != 30<<30 {
-		t.Errorf("recorded RSS = %d, want %d (svc-low's RSS at eviction)", evicted.rss, uint64(30<<30))
+	if evicted.footprint != 30<<30 {
+		t.Errorf("recorded footprint = %d, want %d (svc-low's footprint at eviction)",
+			evicted.footprint, uint64(30<<30))
 	}
 }
 
@@ -238,7 +239,7 @@ func TestHandleMemoryPressure_DisabledHonorsCLIFlag(t *testing.T) {
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 80 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
 	})
 
 	a.mu.RLock()
@@ -298,7 +299,7 @@ func TestHandleMemoryPressure_PatchesConditionForLateSpawnedProcess(t *testing.T
 		Priority: "normal", StartedAt: time.Now(),
 	}
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 25 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 25 << 30,
 	})
 
 	got := &inferencev1alpha1.InferenceService{}
@@ -361,7 +362,7 @@ func TestHandleMemoryPressure_DoesNotRePatchAlreadyObserved(t *testing.T) {
 		Priority: "normal", StartedAt: time.Now(),
 	}
 
-	stats := MemoryStats{TotalMemory: 100 << 30, TotalRSS: 25 << 30}
+	stats := MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 25 << 30}
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, stats)
 	if updates != 1 {
 		t.Errorf("first tick at Critical should patch once, got %d", updates)
@@ -395,7 +396,7 @@ func TestHandleMemoryPressure_IncrementsSkippedCounter(t *testing.T) {
 					Priority: "low", StartedAt: time.Now(),
 				}
 			},
-			stats:      MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30},
+			stats:      MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30},
 			wantReason: "disabled",
 		},
 		{
@@ -412,7 +413,7 @@ func TestHandleMemoryPressure_IncrementsSkippedCounter(t *testing.T) {
 					Priority: "low", StartedAt: time.Now(),
 				}
 			},
-			stats:      MemoryStats{TotalMemory: 100 << 30, TotalRSS: 30 << 30},
+			stats:      MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 30 << 30},
 			wantReason: "below_guard",
 		},
 		{
@@ -425,7 +426,7 @@ func TestHandleMemoryPressure_IncrementsSkippedCounter(t *testing.T) {
 					Priority: "low", StartedAt: time.Now(),
 				}
 			},
-			stats:      MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30},
+			stats:      MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30},
 			wantReason: SkipReasonFloor,
 		},
 		{
@@ -444,7 +445,7 @@ func TestHandleMemoryPressure_IncrementsSkippedCounter(t *testing.T) {
 					EvictionProtection: true,
 				}
 			},
-			stats:      MemoryStats{TotalMemory: 100 << 30, TotalRSS: 80 << 30},
+			stats:      MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30},
 			wantReason: SkipReasonAllProtected,
 		},
 	}
@@ -594,7 +595,7 @@ func TestHandleMemoryPressure_EvictionTeardownOutcomes(t *testing.T) {
 
 			before := testutil.ToFloat64(evictionsTotal)
 			a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-				TotalMemory: 100 << 30, TotalRSS: 80 << 30,
+				TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
 			})
 
 			a.mu.RLock()
@@ -637,12 +638,12 @@ func TestHandleMemoryPressure_CountsEvictionsTotal(t *testing.T) {
 		addProcess(a, "svc-high", "high", 999991)
 	}
 	tests := []struct {
-		name      string
-		enabled   bool
-		exec      ProcessExecutor
-		processes func(*MetalAgent)
-		rssGiB    uint64
-		want      float64
+		name         string
+		enabled      bool
+		exec         ProcessExecutor
+		processes    func(*MetalAgent)
+		footprintGiB uint64
+		want         float64
 	}{
 		{"eviction", true, stubExecutor{}, two, 80, 1},
 		{"skipped: disabled", false, stubExecutor{}, two, 80, 0},
@@ -660,7 +661,7 @@ func TestHandleMemoryPressure_CountsEvictionsTotal(t *testing.T) {
 
 			before := testutil.ToFloat64(evictionsTotal)
 			a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-				TotalMemory: 100 << 30, TotalRSS: tc.rssGiB << 30,
+				TotalMemory: 100 << 30, TotalFootprint: tc.footprintGiB << 30,
 			})
 			if got := testutil.ToFloat64(evictionsTotal) - before; got != tc.want {
 				t.Errorf("evictions_total delta = %v, want %v", got, tc.want)
@@ -685,7 +686,7 @@ func TestHandleMemoryPressure_ReturnToNormalSideEffects(t *testing.T) {
 		Priority: "normal", StartedAt: time.Now(),
 	}
 	a.handleMemoryPressure(context.Background(), MemoryPressureWarning, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 25 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 25 << 30,
 	})
 	_ = drainEvents(rec)
 
@@ -753,7 +754,7 @@ func TestHandleMemoryPressure_EmitsLevelChangedEvent(t *testing.T) {
 
 	// Normal -> Warning transition
 	a.handleMemoryPressure(context.Background(), MemoryPressureWarning, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 25 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 25 << 30,
 	})
 
 	events := drainEvents(rec)
@@ -773,7 +774,7 @@ func TestHandleMemoryPressure_EmitsLevelChangedEvent(t *testing.T) {
 	// Same-level tick: no new event (we only fire on transitions, not every
 	// watchdog tick, otherwise sustained pressure floods event history).
 	a.handleMemoryPressure(context.Background(), MemoryPressureWarning, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 25 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 25 << 30,
 	})
 	if len(drainEvents(rec)) != 0 {
 		t.Error("same-level ticks must not emit a level-changed event")
@@ -804,7 +805,7 @@ func TestHandleMemoryPressure_EmitsEvictedEvent(t *testing.T) {
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 80 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
 	})
 
 	events := drainEvents(rec)
@@ -845,7 +846,7 @@ func TestHandleMemoryPressure_EmitsEvictionSkippedWhenDisabled(t *testing.T) {
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 80 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
 	})
 
 	events := drainEvents(rec)
@@ -912,6 +913,6 @@ func TestEmitInferenceEvent_NilRecorderIsNoop(t *testing.T) {
 	}
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureWarning, MemoryStats{
-		TotalMemory: 100 << 30, TotalRSS: 25 << 30,
+		TotalMemory: 100 << 30, TotalFootprint: 25 << 30,
 	})
 }
