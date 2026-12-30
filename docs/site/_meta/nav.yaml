@@ -83,6 +83,9 @@ sections:
       - label: macOS Metal Agent
         slug: guides/macos-metal
         file: guides/macos-metal.md
+      - label: VM Isolation on Metal
+        slug: guides/macos-vm-isolation
+        file: guides/macos-vm-isolation.md
       - label: Linux Host Agent (experimental)
         slug: guides/linux-host-agent
         file: guides/linux-host-agent/index.md

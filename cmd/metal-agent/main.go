@@ -52,6 +52,7 @@ import (
 	"github.com/defilantech/llmkube/pkg/datadir"
 	"github.com/defilantech/llmkube/pkg/metaljoin"
 	"github.com/defilantech/llmkube/pkg/metalnode"
+	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 var (
@@ -105,6 +106,7 @@ type AgentConfig struct {
 	ModelStoreCleanup         string
 	ModelStoreCleanupGrace    time.Duration
 	AllowUnsafeExtraArgs      bool
+	EnableExperimentalVM      bool
 	EngineEnvPassthrough      string
 	IngressPort               int
 	StateDir                  string
@@ -725,6 +727,8 @@ func runSubcommand(args []string) (int, bool) {
 		return runStopEnginesCommand(args[2:]), true
 	case agent.ProbeCommand:
 		return runProbeCommand(args[2:], os.Stderr), true
+	case vm.Command:
+		return vm.Main(args[2:]), true
 	}
 	return 0, false
 }
@@ -890,6 +894,9 @@ func main() {
 	flag.DurationVar(&cfg.ModelStoreCleanupGrace, "model-store-cleanup-grace", agent.DefaultModelStoreCleanupGrace,
 		"How long a download must stay unreferenced before --model-store-cleanup acts on it. An agent restart "+
 			"starts the period again.")
+	flag.BoolVar(&cfg.EnableExperimentalVM, "enable-experimental-vm", false,
+		"Run InferenceServices with spec.isolation vm in a Linux VM with the Mac's Metal GPU (experimental; "+
+			"Apple silicon, macOS 27 or later). Off, they are refused.")
 	flag.BoolVar(&cfg.AllowUnsafeExtraArgs, "allow-unsafe-extra-args", false,
 		"Relax the extraArgs policy (unknown flags, stray tokens, refused non-listener flags, path checks, "+
 			"vllm-swift code-loading) for hosts whose InferenceService authors are fully trusted; flags that "+
@@ -1121,6 +1128,7 @@ func main() {
 		ModelStoreCleanup:         cfg.ModelStoreCleanup,
 		ModelStoreCleanupGrace:    cfg.ModelStoreCleanupGrace,
 		AllowUnsafeExtraArgs:      cfg.AllowUnsafeExtraArgs,
+		EnableExperimentalVM:      cfg.EnableExperimentalVM,
 		EngineEnvPassthrough:      engineEnvPassthrough,
 		IngressPort:               cfg.IngressPort,
 		StateDir:                  cfg.StateDir,

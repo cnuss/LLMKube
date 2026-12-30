@@ -53,7 +53,7 @@ func (a *MetalAgent) admissionEstimate(
 	if err != nil {
 		return MemoryEstimate{}, contextSize, err
 	}
-	return estimate, contextSize, nil
+	return withVMGuestMemory(estimate, isvc), contextSize, nil
 }
 
 // admissionBudget is the budget an estimate is measured against, resolved from
