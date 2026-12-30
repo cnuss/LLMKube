@@ -71,6 +71,23 @@ type Spec struct {
 	// StopGraceSeconds is how long the init waits after SIGTERM before it
 	// kills the engine.
 	StopGraceSeconds int `json:"stopGraceSeconds"`
+	// NeedsGPUHostVisibleMemory is set when the engine's GPU backend maps
+	// the virtio-gpu device's shared-memory window (llama.cpp's API
+	// Remoting): the init refuses to start it when the kernel has no window.
+	NeedsGPUHostVisibleMemory bool `json:"needsGPUHostVisibleMemory,omitempty"`
+}
+
+// KernelLogLacksGPUHostVisibleMemory reports whether the kernel log's
+// virtio-gpu feature line says the device's shared-memory window is unusable
+// ("-host_visible"), which Linux logs when the window is longer than its
+// PCI BAR.
+func KernelLogLacksGPUHostVisibleMemory(kernelLog string) bool {
+	for _, line := range strings.Split(kernelLog, "\n") {
+		if strings.Contains(line, "[drm] features:") && strings.Contains(line, "-host_visible") {
+			return true
+		}
+	}
+	return false
 }
 
 // Control messages, one per line, on the ControlVsockPort connection.

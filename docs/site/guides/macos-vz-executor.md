@@ -92,7 +92,10 @@ GPU backend: LLMKube's Linux Metal (mtlv) image,
 
 The guest maps every llama.cpp buffer, weights included, through the GPU
 device's shared-memory window. The window spans the GPU memory Metal
-recommends keeping resident (`recommendedMaxWorkingSetSize`). The same
+recommends keeping resident (`recommendedMaxWorkingSetSize`), rounded up to
+a power of two and no less than 8 GiB: the window is a PCI BAR, and Linux
+drops one longer than its BAR, after which the engine has no GPU. The VM's
+log names the window's size. The same
 budget bounds the device's GPU memory, so a model the budget fits also fits
 the window, and a model it does not fit fails to load in either case. The
 window costs guest address space only; the memory behind it is the budget's.

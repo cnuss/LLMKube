@@ -310,13 +310,16 @@ func TestCapsetNegotiation(t *testing.T) {
 	}
 }
 
-func TestSharedMemoryWindowSpansTheBlobBudget(t *testing.T) {
+func TestSharedMemoryWindowIsAPowerOfTwoSpanningTheBlobBudget(t *testing.T) {
 	const gib = 1 << 30
 	for _, c := range []struct{ budget, want uint64 }{
 		{0, 8 * gib},
 		{5 * gib, 8 * gib},
-		{12*gib + 1, 13 * gib},
-		{48 * gib, 48 * gib},
+		{8 * gib, 8 * gib},
+		{8*gib + 1, 16 * gib},
+		{12 * gib, 16 * gib},
+		{16 * gib, 16 * gib},
+		{48 * gib, 64 * gib},
 	} {
 		if got := sharedMemoryWindowBytes(c.budget); got != c.want {
 			t.Errorf("window for a %d-byte budget = %d, want %d", c.budget, got, c.want)

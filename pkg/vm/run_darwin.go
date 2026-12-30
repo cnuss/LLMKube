@@ -102,7 +102,7 @@ func Run(opts *Options) (int, error) {
 	}
 	logf("image %s (%s), initramfs %s", opts.Image, image.Digest, image.Initramfs)
 	if apirPayload != nil {
-		if len(image.Additions.Env) > 0 {
+		if image.Additions.UsesAPIR {
 			logf("Metal GPU: llama.cpp %s API Remoting (guest backend %s)", apirPayload.Build.Version,
 				apirGuestDir+"/"+apirGuestBackendFileName)
 		} else {
@@ -223,6 +223,8 @@ func writeRunSpec(opts *Options, image *engineImage) ([]virtiofsShare, error) {
 		Hostname:         opts.Hostname,
 		EngineSocketPath: opts.GuestSocketPath,
 		StopGraceSeconds: int(engineStopGrace / time.Second),
+		// The API Remoting guest backend maps every buffer into the window.
+		NeedsGPUHostVisibleMemory: image.Additions.UsesAPIR,
 	}
 	if len(spec.Argv) == 0 {
 		return nil, fmt.Errorf("image %s has no entrypoint or cmd, and the service sets no command", opts.Image)

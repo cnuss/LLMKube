@@ -55,6 +55,8 @@ type engineImage struct {
 type guestAdditions struct {
 	Files []initramfsFile
 	Env   []string
+	// UsesAPIR is set when the engine gets the API Remoting guest backend.
+	UsesAPIR bool
 }
 
 // guestAdditionsForImage is the additions for an image with config; an
@@ -81,6 +83,7 @@ func engineGuestAdditions(guestInit []byte, reference string, apirPayload *APIRP
 	}
 	additions.Files = append(additions.Files, guestFiles...)
 	additions.Env = apirGuestEnv()
+	additions.UsesAPIR = true
 	return additions, nil
 }
 

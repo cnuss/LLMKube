@@ -30,12 +30,18 @@ const minimumSharedMemoryWindowBytes = 8 << 30
 
 // sharedMemoryWindowBytes is the host-visible window guest-mappable blobs
 // live in. llama.cpp's API Remoting maps every buffer into it, the weights
-// included, so it spans the whole blob budget, rounded up to 1 GiB. It is
-// guest address space only: the blobs' memory is the budget's.
+// included, so it spans the whole blob budget. The window is a PCI BAR,
+// whose size is a power of two: VZ sizes the BAR to one, and Linux drops a
+// window longer than its BAR (vp_get_shm_region: "bar shorter than cap
+// offset+len"), so the window is the budget rounded up to a power of two,
+// no less than minimumSharedMemoryWindowBytes. It is guest address space
+// only: the blobs' memory is the budget's.
 func sharedMemoryWindowBytes(maxBlobBytes uint64) uint64 {
-	const gib = 1 << 30
-	window := (maxBlobBytes + gib - 1) / gib * gib
-	return max(window, minimumSharedMemoryWindowBytes)
+	window := uint64(minimumSharedMemoryWindowBytes)
+	for window < maxBlobBytes {
+		window <<= 1
+	}
+	return window
 }
 
 // deviceCapset is one capset GET_CAPSET_INFO reports.
@@ -221,8 +227,8 @@ func (d *metalGPUDevice) summary() string {
 func (d *metalGPUDevice) didCreateDevice(device objc.ID) {
 	d.device = retain(device)
 	sendVoidID(device, sel("setDelegate:"), d.delegate)
-	d.log(fmt.Sprintf("gpu: attached Metal virtio-gpu device (shm=%dGiB, metal=%s)",
-		d.sharedMemoryBytes>>30, d.executor.deviceName))
+	d.log(fmt.Sprintf("gpu: attached Metal virtio-gpu device (shm=%dGiB for a %dMiB blob budget, metal=%s)",
+		d.sharedMemoryBytes>>30, d.executor.limits.MaxBlobBytes>>20, d.executor.deviceName))
 }
 
 func (d *metalGPUDevice) didAcceptDriverOk(device objc.ID) {

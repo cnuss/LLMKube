@@ -75,6 +75,13 @@ func run() int {
 		_ = os.MkdirAll(dir, 0o755)
 	}
 
+	if spec.NeedsGPUHostVisibleMemory && guestrun.KernelLogLacksGPUHostVisibleMemory(readKernelLog()) {
+		fmt.Fprintln(os.Stderr, "llmkube-init: the virtio-gpu device has no usable shared-memory window "+
+			"(the kernel logged -host_visible), which the engine's GPU backend maps its buffers into; "+
+			"not starting the engine")
+		return 127
+	}
+
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGCHLD)
 
@@ -91,6 +98,25 @@ func run() int {
 	status := reapUntilExit(signals, engine.Pid)
 	control.sendExit(status)
 	return status
+}
+
+// readKernelLog is the kernel's log so far from /dev/kmsg, or "" when it
+// cannot be read.
+func readKernelLog() string {
+	kmsg, err := os.OpenFile("/dev/kmsg", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = kmsg.Close() }()
+	var log strings.Builder
+	record := make([]byte, 8192)
+	for {
+		n, err := kmsg.Read(record)
+		if err != nil {
+			return log.String()
+		}
+		log.Write(record[:n])
+	}
 }
 
 func mountKernelFilesystems() error {

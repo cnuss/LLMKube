@@ -35,3 +35,15 @@ func TestReadControlExit(t *testing.T) {
 		t.Error("a malformed exit line was accepted")
 	}
 }
+
+func TestKernelLogLacksGPUHostVisibleMemory(t *testing.T) {
+	without := "6,350,62521,-;virtio-pci 0000:00:0a.0: vp_get_shm_region: bar shorter than cap offset+len\n" +
+		"6,351,62556,-;[drm] features: +virgl -edid +resource_blob -host_visible\n"
+	with := "6,351,62556,-;[drm] features: +virgl -edid +resource_blob +host_visible\n"
+	if !KernelLogLacksGPUHostVisibleMemory(without) {
+		t.Error("a -host_visible feature line was not detected")
+	}
+	if KernelLogLacksGPUHostVisibleMemory(with) || KernelLogLacksGPUHostVisibleMemory("") {
+		t.Error("a +host_visible feature line or an empty log was reported as lacking the window")
+	}
+}

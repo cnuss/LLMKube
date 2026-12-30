@@ -51,8 +51,8 @@ func TestEngineGuestAdditions(t *testing.T) {
 		}
 	}
 	wantEnv := []string{"GGML_BACKEND_PATH=/.llmkube/gpu/libggml-virtgpu.so", "GGML_REMOTING_USE_APIR_CAPSET=1"}
-	if !slices.Equal(additions.Env, wantEnv) {
-		t.Errorf("env = %q, want %q", additions.Env, wantEnv)
+	if !slices.Equal(additions.Env, wantEnv) || !additions.UsesAPIR {
+		t.Errorf("env = %q (UsesAPIR %t), want %q", additions.Env, additions.UsesAPIR, wantEnv)
 	}
 
 	if additions, err := engineGuestAdditions(init, "r", p, v1.Config{}); err != nil || len(additions.Files) != 1 ||
