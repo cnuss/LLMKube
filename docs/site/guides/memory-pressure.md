@@ -126,6 +126,11 @@ the guard, the watchdog picks a target by these rules, in order:
    lowest to highest: `batch`, `low`, `normal`, `high`, `critical`.
 5. **Ties.** The largest footprint, then the oldest start.
 
+Before the engine stops, its EndpointSlice endpoint is marked not ready, so
+callers stop being routed to it at once rather than after the stop's grace
+period; once it has stopped, the agent removes its Service and EndpointSlice
+as it does for a scale to zero.
+
 An evicted service stays stopped, so the controller cannot start it again
 into the same pressure. The agent starts it again only when all of these
 hold:

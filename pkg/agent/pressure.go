@@ -264,6 +264,10 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 	delete(a.pressureRestarting, key)
 	a.mu.Unlock()
 
+	// Callers stop being routed to the engine before its stop begins, rather
+	// than after the grace period, when deleteProcess removes the endpoint.
+	a.withdrawStoppingEndpoint(ctx, target)
+
 	if err := a.updateMemoryPressureCondition(ctx, target, MemoryPressureCritical,
 		fmt.Sprintf("Evicted by memory watchdog: total footprint %s of %s",
 			formatMemory(stats.TotalFootprint), formatMemory(stats.TotalMemory)),
@@ -382,6 +386,16 @@ func (a *MetalAgent) updateMemoryPressureCondition(
 	})
 
 	return a.config.K8sClient.Status().Update(ctx, isvc)
+}
+
+// withdrawStoppingEndpoint flips the endpoint of an engine the agent is about
+// to stop for memory to Ready=false, so callers stop being routed to it before
+// its stop's grace period starts.
+func (a *MetalAgent) withdrawStoppingEndpoint(ctx context.Context, p *ManagedProcess) {
+	if a.config.K8sClient == nil {
+		return
+	}
+	a.withdrawEndpoint(ctx, p.Name, p.Namespace)
 }
 
 // isPressureBlocked reports whether the given namespacedName is currently

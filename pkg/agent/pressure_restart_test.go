@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -949,5 +951,26 @@ func TestHandleMemoryPressure_EvictedServiceDoesNotFlap(t *testing.T) {
 	a.mu.RUnlock()
 	if got := svc.notBefore.Sub(*clock); got != evictedRestartInitialWait {
 		t.Errorf("evicted 1m after its return: restart waits %v, want %v", got, evictedRestartInitialWait)
+	}
+}
+
+// TestHandleMemoryPressure_EvictionWithdrawsEndpointBeforeStop: callers stop
+// being routed to an evicted engine before its stop starts, and its endpoint
+// is gone once it has stopped.
+func TestHandleMemoryPressure_EvictionWithdrawsEndpointBeforeStop(t *testing.T) {
+	a, ex, _ := settleFixture(t)
+	readyAtStop := true
+	ex.onStop = func() { readyAtStop, _ = endpointReady(t, a.config.K8sClient, "svc-batch") }
+
+	criticalSample(a)
+
+	if readyAtStop {
+		t.Error("svc-batch's endpoint was still Ready while its engine stopped")
+	}
+	slice := &discoveryv1.EndpointSlice{}
+	key := types.NamespacedName{Namespace: "default", Name: "svc-batch"}
+	err := a.config.K8sClient.Get(context.Background(), key, slice)
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("get svc-batch's EndpointSlice after the eviction: %v, want NotFound", err)
 	}
 }
