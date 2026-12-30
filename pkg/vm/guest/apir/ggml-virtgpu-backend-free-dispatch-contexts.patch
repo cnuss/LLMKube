@@ -1,0 +1,74 @@
+diff --git a/ggml/src/ggml-virtgpu/backend/apir_cs_ggml-rpc-back.cpp b/ggml/src/ggml-virtgpu/backend/apir_cs_ggml-rpc-back.cpp
+index 60a8a93..33bca9c 100644
+--- a/ggml/src/ggml-virtgpu/backend/apir_cs_ggml-rpc-back.cpp
++++ b/ggml/src/ggml-virtgpu/backend/apir_cs_ggml-rpc-back.cpp
+@@ -27,6 +27,21 @@ std::unordered_set<ggml_backend_buffer_t> apir_get_track_backend_buffers() {
+     return backend_buffers;
+ }
+ 
++static std::vector<ggml_context *> dispatch_contexts;
++
++void apir_track_dispatch_context(ggml_context * ctx) {
++    if (ctx) {
++        dispatch_contexts.push_back(ctx);
++    }
++}
++
++void apir_free_dispatch_contexts() {
++    for (ggml_context * ctx : dispatch_contexts) {
++        ggml_free(ctx);
++    }
++    dispatch_contexts.clear();
++}
++
+ ggml_tensor * apir_deserialize_tensor(ggml_context * ctx, const apir_rpc_tensor * tensor) {
+     ggml_tensor * result =
+         ggml_new_tensor_4d(ctx, (ggml_type) tensor->type, tensor->ne[0], tensor->ne[1], tensor->ne[2], tensor->ne[3]);
+@@ -98,6 +113,7 @@ ggml_cgraph * apir_deserialize_graph(uint32_t                n_nodes,
+         /*.no_alloc   =*/true,
+     };
+     ggml_context * ctx   = ggml_init(params);
++    apir_track_dispatch_context(ctx);
+     ggml_cgraph *  graph = ggml_new_graph_custom(ctx, n_nodes, false);
+     graph->n_nodes       = n_nodes;
+     std::unordered_map<uint64_t, const apir_rpc_tensor *> tensor_ptrs;
+diff --git a/ggml/src/ggml-virtgpu/backend/backend.cpp b/ggml/src/ggml-virtgpu/backend/backend.cpp
+index 535a05f..d2c694a 100644
+--- a/ggml/src/ggml-virtgpu/backend/backend.cpp
++++ b/ggml/src/ggml-virtgpu/backend/backend.cpp
+@@ -136,6 +136,7 @@ uint32_t apir_backend_dispatcher(uint32_t               virgl_ctx_id,
+ 
+     backend_dispatch_t forward_fct = apir_backend_dispatch_table[cmd_type];
+     uint32_t           ret         = forward_fct(&enc, &dec, &ctx);
++    apir_free_dispatch_contexts();
+ 
+     *enc_cur_after = enc.cur;
+ 
+diff --git a/ggml/src/ggml-virtgpu/backend/shared/apir_cs_ggml.h b/ggml/src/ggml-virtgpu/backend/shared/apir_cs_ggml.h
+index fabe3e4..7c316f1 100644
+--- a/ggml/src/ggml-virtgpu/backend/shared/apir_cs_ggml.h
++++ b/ggml/src/ggml-virtgpu/backend/shared/apir_cs_ggml.h
+@@ -49,6 +49,7 @@ static inline const ggml_tensor * apir_decode_ggml_tensor(apir_decoder * dec) {
+     };
+ 
+     ggml_context * ctx = ggml_init(params);
++    apir_track_dispatch_context(ctx);
+ 
+     const ggml_tensor * tensor = apir_deserialize_tensor(ctx, apir_rpc_tensor);
+ 
+diff --git a/ggml/src/ggml-virtgpu/backend/shared/apir_cs_rpc.h b/ggml/src/ggml-virtgpu/backend/shared/apir_cs_rpc.h
+index 4cb2f04..547da15 100644
+--- a/ggml/src/ggml-virtgpu/backend/shared/apir_cs_rpc.h
++++ b/ggml/src/ggml-virtgpu/backend/shared/apir_cs_rpc.h
+@@ -41,6 +41,11 @@ void                                      apir_track_backend_buffer(ggml_backend
+ bool                                      apir_untrack_backend_buffer(ggml_backend_buffer_t buffer);
+ std::unordered_set<ggml_backend_buffer_t> apir_get_track_backend_buffers();
+ 
++// The contexts a dispatch decodes tensors and graphs into live until the
++// dispatch returns, and are freed then.
++void apir_track_dispatch_context(ggml_context * ctx);
++void apir_free_dispatch_contexts();
++
+ void apir_add_tensor(ggml_tensor *                       tensor,
+                      std::vector<apir_rpc_tensor> &      tensors,
+                      std::unordered_set<ggml_tensor *> & visited);

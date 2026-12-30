@@ -18,9 +18,13 @@ package vm
 
 import (
 	"encoding/binary"
+	"math"
 	"os"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
 )
 
 // apirHostLibraryDirEnv names a directory holding the host API Remoting
@@ -40,6 +44,7 @@ const (
 	apirDispatchBufferGetBase       = 16
 	apirDispatchBufferClear         = 20
 	apirDispatchBufferFreeBuffer    = 21
+	apirDispatchGraphCompute        = 22
 )
 
 // TestAPIRBackendLibraryOnMetal runs the commands a ggml-virtgpu guest
@@ -67,7 +72,7 @@ func TestAPIRBackendLibraryOnMetal(t *testing.T) {
 		t.Skipf("no Metal device: %v", err)
 	}
 	server := newAPIRServer(executor, openPuregoAPIRBackendLibrary(hostLibraryDir), func(line string) { t.Log(line) })
-	const contextID, replyID, bufferID = 1, 10, 11
+	const contextID, replyID, bufferID, graphID = 1, 10, 11, 12
 	if err := executor.createContext(contextID, apirCapsetID, "llama-server"); err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +88,9 @@ func TestAPIRBackendLibraryOnMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	afterBlob := allocated()
+	if err := executor.createResource(graphID, page, contextID); err != nil {
+		t.Fatal(err)
+	}
 	reply, buffer := executor.resource(replyID), executor.resource(bufferID)
 
 	submit := func(commandType, flags uint32, arguments []byte) (uint32, *guestReader) {
@@ -169,6 +177,45 @@ func TestAPIRBackendLibraryOnMetal(t *testing.T) {
 			t.Fatalf("blob byte %d = %#x after a clear to 0xab: the Metal buffer is not the blob", i, buffer.memory[i])
 		}
 	}
+	// Graph computes, as every decode step sends one: a SCALE of 64 floats
+	// in the blob. The library decodes each graph into a ggml context of its
+	// own, which on macOS is a vm_allocate region, so a context it keeps
+	// shows as one more region per compute.
+	const scaledFloats = 64
+	inputOffset, outputOffset := 0, 4096
+	for i := range scaledFloats {
+		binary.LittleEndian.PutUint32(buffer.memory[inputOffset+4*i:], math.Float32bits(1.5))
+	}
+	graph := apirScaleGraph(handle, scaledFloats, uint64(inputOffset), uint64(outputOffset), 2)
+	copy(executor.resource(graphID).memory, graph)
+	var computeRequest guestWriter
+	computeRequest.u32(graphID)
+	computeRequest.u64(uint64(len(graph)))
+	compute := func() {
+		t.Helper()
+		if status, _ := forward(apirDispatchGraphCompute, computeRequest.data).u32(); status != 0 {
+			t.Fatalf("graph compute status = %d", status)
+		}
+	}
+	compute()
+	if got := math.Float32frombits(binary.LittleEndian.Uint32(buffer.memory[outputOffset:])); got != 3 {
+		t.Fatalf("scaled value = %v, want 3: the graph did not run on the blob", got)
+	}
+	for range 50 {
+		compute()
+	}
+	footprintBefore := taskPhysFootprint(t)
+	const computes = 1000
+	for range computes {
+		compute()
+	}
+	grown := int64(taskPhysFootprint(t)) - int64(footprintBefore) //nolint:gosec // G115: footprints are far below 2^63
+	t.Logf("%d graph computes grew the footprint by %d KiB", computes, grown>>10)
+	// A kept decode context is at least a 16 KiB page per compute.
+	if grown > computes*16<<10/4 {
+		t.Errorf("%d graph computes grew the footprint by %d KiB: the library keeps what each decode allocates",
+			computes, grown>>10)
+	}
 	forward(apirDispatchBufferFreeBuffer, handleArgument.data)
 
 	// A flash-attention node as the guest's allocator sizes it, before it
@@ -229,4 +276,71 @@ func ggmlTensorBytes(tensorType, op uint32, ne [4]int64) []byte {
 		}
 	}
 	return b
+}
+
+// apir_rpc_tensor at enginecontainer.LlamaCppRevision
+// (ggml/src/ggml-virtgpu/backend/shared/apir_cs_rpc.h).
+const (
+	apirRPCTensorSize     = 304
+	ggmlOpScale           = 32
+	ggmlTensorFlagCompute = 16
+)
+
+// apirScaleGraph is a serialized graph of one node, out = in * scale, over
+// floats F32 values at inOffset and outOffset in the buffer whose host handle
+// is buffer: n_nodes, the node ids, n_tensors, the tensors.
+func apirScaleGraph(buffer uint64, floats int, inOffset, outOffset uint64, scale float32) []byte {
+	tensor := func(id uint64, op uint32, offset uint64, src uint64) []byte {
+		b := make([]byte, apirRPCTensorSize)
+		binary.LittleEndian.PutUint64(b[0:], id)
+		binary.LittleEndian.PutUint32(b[8:], ggmlTypeF32)
+		binary.LittleEndian.PutUint64(b[16:], buffer)
+		stride := uint32(4)
+		for i, n := range [4]uint32{uint32(floats), 1, 1, 1} { //nolint:gosec // G115: a small count
+			binary.LittleEndian.PutUint32(b[24+4*i:], n)
+			binary.LittleEndian.PutUint32(b[40+4*i:], stride)
+			stride *= n
+		}
+		binary.LittleEndian.PutUint32(b[56:], op)
+		if op == ggmlOpScale {
+			binary.LittleEndian.PutUint32(b[60:], math.Float32bits(scale))
+			binary.LittleEndian.PutUint32(b[124:], ggmlTensorFlagCompute)
+			binary.LittleEndian.PutUint64(b[128:], src)
+		}
+		binary.LittleEndian.PutUint64(b[224:], offset)
+		return b
+	}
+	var w guestWriter
+	w.u32(1)
+	w.u64(2)
+	w.u32(2)
+	w.bytes(tensor(1, 0, inOffset, 0))
+	w.bytes(tensor(2, ggmlOpScale, outOffset, 1))
+	return w.data
+}
+
+// taskPhysFootprint is this process's physical footprint, as footprint(1)
+// reports it (task_info TASK_VM_INFO's phys_footprint).
+func taskPhysFootprint(t *testing.T) uint64 {
+	t.Helper()
+	libSystem, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskSelfAddress, err := purego.Dlsym(libSystem, "mach_task_self_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taskInfo func(task uint32, flavor int32, info unsafe.Pointer, count *uint32) int32
+	purego.RegisterLibFunc(&taskInfo, libSystem, "task_info")
+	const taskVMInfo = 22
+	const infoWords = 128
+	info := make([]uint64, infoWords)
+	count := uint32(infoWords * 2)                             // in natural_t words
+	taskSelf := **(**uint32)(unsafe.Pointer(&taskSelfAddress)) //nolint:gosec // G103: libSystem's mach_task_self_
+	//nolint:gosec // G103: task_info fills count words of info
+	if code := taskInfo(taskSelf, taskVMInfo, unsafe.Pointer(&info[0]), &count); code != 0 {
+		t.Fatalf("task_info: %d", code)
+	}
+	return info[18] // phys_footprint, at byte offset 144
 }
