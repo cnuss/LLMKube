@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/ociimage"
@@ -137,6 +138,53 @@ func (a *MetalAgent) removeUnusedEngineImages() {
 	}
 }
 
+// metalRuntimeExtraArgsRefusal is why spec.extraArgs cannot be appended to
+// the engine command line of a MetalRuntime service, or "": a placeholder
+// spec.args does not take, or a flag the MetalRuntime passes the engine's
+// {bindHost} or {port} with, which decide where the engine listens.
+func (a *MetalAgent) metalRuntimeExtraArgsRefusal(isvc *inferencev1alpha1.InferenceService, extraArgs []string) string {
+	if err := checkPlaceholders("spec.extraArgs", extraArgs, argsPlaceholderNames); err != nil {
+		return err.Error()
+	}
+	rt, err := a.metalRuntimeOf(isvc)
+	if err != nil || rt == nil {
+		return ""
+	}
+	listenerFlags := metalRuntimeListenerFlags(rt.Spec.Args)
+	for _, arg := range extraArgs {
+		flag, _, _ := strings.Cut(arg, "=")
+		if listenerFlags[flag] {
+			return fmt.Sprintf("spec.extraArgs %q sets %s, which MetalRuntime %q passes the engine's listen "+
+				"address or port with", arg, flag, rt.Name)
+		}
+	}
+	return ""
+}
+
+// metalRuntimeListenerFlags are the flags of args whose value carries
+// {bindHost} or {port}, as "--flag value" or "--flag=value".
+func metalRuntimeListenerFlags(args []string) map[string]bool {
+	carriesListener := func(value string) bool {
+		return strings.Contains(value, "{"+placeholderBindHost+"}") || strings.Contains(value, "{"+placeholderPort+"}")
+	}
+	flags := map[string]bool{}
+	for i, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if flag, value, inline := strings.Cut(arg, "="); inline {
+			if carriesListener(value) {
+				flags[flag] = true
+			}
+			continue
+		}
+		if i+1 < len(args) && carriesListener(args[i+1]) {
+			flags[arg] = true
+		}
+	}
+	return flags
+}
+
 // metalRuntimeCommand is the program a binary MetalRuntime engine runs and
 // what it runs with.
 type metalRuntimeCommand struct {
@@ -155,11 +203,15 @@ type metalRuntimeCommand struct {
 // engineCommand builds the command line of a binary MetalRuntime engine:
 // spec.binary with spec.args, or, for a service with an engine image, the
 // image's entrypoint with spec.args (the image's Cmd when spec.args is
-// empty). Placeholders in spec.args are replaced; the image's Entrypoint and
-// Cmd are literal.
+// empty). spec.extraArgs comes last. Placeholders in spec.args and
+// spec.extraArgs are replaced; the image's Entrypoint and Cmd are literal.
 func (e *MetalRuntimeExecutor) engineCommand(ctx context.Context, config ExecutorConfig, rt *resolvedMetalRuntime,
 	values templateValues) (metalRuntimeCommand, error) {
 	runtimeArgs, err := renderTemplate(rt.Spec.Args, values)
+	if err != nil {
+		return metalRuntimeCommand{}, err
+	}
+	extraArgs, err := renderTemplate(config.ExtraArgs, values)
 	if err != nil {
 		return metalRuntimeCommand{}, err
 	}
@@ -168,7 +220,7 @@ func (e *MetalRuntimeExecutor) engineCommand(ctx context.Context, config Executo
 		if program == "" {
 			return metalRuntimeCommand{}, fmt.Errorf("MetalRuntime %q: binary %q was not resolved", rt.Name, rt.Spec.Binary)
 		}
-		return metalRuntimeCommand{Program: program, Args: runtimeArgs, Dir: e.modelStorePath}, nil
+		return metalRuntimeCommand{Program: program, Args: append(runtimeArgs, extraArgs...), Dir: e.modelStorePath}, nil
 	}
 	if e.engineImages == nil {
 		return metalRuntimeCommand{}, fmt.Errorf("image %s: this agent has no image store", config.EngineImage)
@@ -181,7 +233,7 @@ func (e *MetalRuntimeExecutor) engineCommand(ctx context.Context, config Executo
 	if err != nil {
 		return metalRuntimeCommand{}, err
 	}
-	argv := unpacked.Argv(runtimeArgs)
+	argv := append(unpacked.Argv(runtimeArgs), extraArgs...)
 	var programName string
 	if len(argv) > 0 {
 		programName = argv[0]

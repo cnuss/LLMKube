@@ -134,8 +134,9 @@ func imageMetalRuntime(name string, args ...string) *inferencev1alpha1.MetalRunt
 }
 
 // TestMetalRuntimeStartProcess_RunsTheImageEntrypoint: a service with an
-// engine image runs the entrypoint unpacked from the image as a host process,
-// followed by the MetalRuntime's args, in the image's WorkingDir, with the image's Env but PATH and the MetalRuntime's env
+// engine image runs the entrypoint unpacked from the image as a host process:
+// the entrypoint, then the MetalRuntime's args, then spec.extraArgs, in the
+// image's WorkingDir, with the image's Env but PATH and the MetalRuntime's env
 // over it.
 func TestMetalRuntimeStartProcess_RunsTheImageEntrypoint(t *testing.T) {
 	out := t.TempDir()
@@ -151,6 +152,7 @@ func TestMetalRuntimeStartProcess_RunsTheImageEntrypoint(t *testing.T) {
 	cfg.MetalRuntime.Spec.Binary = ""
 	cfg.MetalRuntime.ProgramPaths = map[string]string{}
 	cfg.EngineImage = reference
+	cfg.ExtraArgs = []string{"--tokens", "256", "--name", "{name}"}
 	e.engineImages = ociimage.NewStore(filepath.Join(t.TempDir(), "images"))
 	port := readyPathPort(t)
 	e.allocatePort = func() (int, error) { return port, nil }
@@ -171,9 +173,9 @@ func TestMetalRuntimeStartProcess_RunsTheImageEntrypoint(t *testing.T) {
 	}
 	modelPath := filepath.Join(e.modelStorePath, "qwen")
 	wantArgs := []string{"--entrypoint-arg", "serve", "--model", modelPath, "--host", "127.0.0.1",
-		fmt.Sprintf("--port=%d", port), "--alias", "qwen38", "--budget", "1024"}
+		fmt.Sprintf("--port=%d", port), "--alias", "qwen38", "--budget", "1024", "--tokens", "256", "--name", "isvc"}
 	if got := readLines(t, argsFile); !reflect.DeepEqual(got, wantArgs) {
-		t.Errorf("engine argv\n got %q\nwant %q (entrypoint, MetalRuntime args)", got, wantArgs)
+		t.Errorf("engine argv\n got %q\nwant %q (entrypoint, MetalRuntime args, extraArgs)", got, wantArgs)
 	}
 	rootFS := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(spawned.LaunchPath))))
 	wantDir, err := filepath.EvalSymlinks(filepath.Join(rootFS, "srv"))
@@ -191,7 +193,8 @@ func TestMetalRuntimeStartProcess_RunsTheImageEntrypoint(t *testing.T) {
 }
 
 // TestEngineCommand_ArgvOrder: the program, then the MetalRuntime's args (the
-// image's Cmd when it has none), placeholders replaced.
+// image's Cmd when it has none), then spec.extraArgs, placeholders replaced
+// in both.
 func TestEngineCommand_ArgvOrder(t *testing.T) {
 	reference := engineImageRegistry(t) + "/engine:1"
 	pushEngineImage(t, reference, hostEngineImage(t, "exit 0\n"))
@@ -204,17 +207,18 @@ func TestEngineCommand_ArgvOrder(t *testing.T) {
 		want        []string
 	}{
 		{"a binary", "fake-engine", []string{"--port", "{port}"}, "",
-			[]string{"--port", "8080"}},
+			[]string{"--port", "8080", "--tokens", "256", "--tag", "isvc"}},
 		{"an image with args", "", []string{"--port", "{port}"}, reference,
-			[]string{"--entrypoint-arg", "--port", "8080"}},
+			[]string{"--entrypoint-arg", "--port", "8080", "--tokens", "256", "--tag", "isvc"}},
 		{"an image without args", "", nil, reference,
-			[]string{"--entrypoint-arg", "--from-cmd"}},
+			[]string{"--entrypoint-arg", "--from-cmd", "--tokens", "256", "--tag", "isvc"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, cfg, _ := metalRuntimeFixture(t, "exit 0\n")
 			e.engineImages = ociimage.NewStore(filepath.Join(t.TempDir(), "images"))
 			cfg.MetalRuntime.Spec.Binary, cfg.MetalRuntime.Spec.Args = tc.binary, tc.runtimeArgs
 			cfg.EngineImage = tc.image
+			cfg.ExtraArgs = []string{"--tokens", "256", "--tag", "{name}"}
 			command, err := e.engineCommand(context.Background(), cfg, cfg.MetalRuntime, values)
 			if err != nil {
 				t.Fatal(err)

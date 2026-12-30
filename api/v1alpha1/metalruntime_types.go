@@ -59,8 +59,9 @@ type MetalRuntimeSpec struct {
 	Binary string `json:"binary,omitempty"`
 
 	// Args is the argument template binary, or the image's entrypoint, is
-	// started with. The InferenceService's spec.extraArgs is refused for a
-	// MetalRuntime: these are the only arguments the engine gets.
+	// started with. The InferenceService's spec.extraArgs follows them, with
+	// the same placeholders replaced; extraArgs may not set a flag args passes
+	// {bindHost} or {port} with.
 	// +kubebuilder:validation:MaxItems=256
 	// +listType=atomic
 	// +optional

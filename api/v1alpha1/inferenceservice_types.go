@@ -1078,6 +1078,8 @@ type InferenceServiceSpec struct {
 	// are appended after spec.args regardless of runtime. Rejected for
 	// "radiance", which takes no command-line options besides --config: put its
 	// settings in spec.radianceConfig.config.
+	// On a runtime that names a MetalRuntime, the metal-agent appends them
+	// after the MetalRuntime's args, with the args' placeholders replaced.
 	// Example: ["--seed", "42", "--log-disable"]
 	// +optional
 	ExtraArgs []string `json:"extraArgs,omitempty"`

@@ -888,6 +888,7 @@ spec:
   runtime: laya
   executor: native
   image: ghcr.io/cnuss/laya:0.4.1-52809372532@sha256:dd21f3362375d9090fbb449b0a4d36137ebb755de4b2a8855bd6a2bda1ff282e
+  extraArgs: [--tokens, "256"]
 ```
 
 - **When the image runs.** Only with `spec.executor: native` and a
@@ -927,9 +928,10 @@ spec:
   without a Gatekeeper prompt. An agent start removes unpacked images that
   no adopted engine runs.
 - **Command line.** The image's `Entrypoint`, then the MetalRuntime's `args`
-  (or the image's `Cmd` when `args` is empty). A program path is resolved
-  inside the root filesystem: an absolute one under it, a bare name on the
-  image's `PATH`. The `Entrypoint` and `Cmd` are literal; `args` takes the
+  (or the image's `Cmd` when `args` is empty), then the service's
+  `spec.extraArgs`. A program path is resolved inside the root filesystem:
+  an absolute one under it, a bare name on the image's `PATH`. The
+  `Entrypoint` and `Cmd` are literal; `args` and `extraArgs` take the
   placeholders.
 - **Environment and directory.** The engine gets the image's `Env` without
   `PATH` (its directories are the image's, not the host's), with the
@@ -1023,6 +1025,7 @@ these placeholders, whole or inside a longer argument:
 | `{memoryMiB}` | The memory the agent charges the service, in MiB. Not in probes. |
 | `{name}`, `{namespace}` | The InferenceService's name and namespace. |
 
+`spec.extraArgs` of the InferenceService takes the placeholders of `args`.
 `env` is added to the environment of the engine, its exec handlers and its
 exec probes, as literal values. An unknown placeholder or an invalid probe is
 refused when a service starts, with `RuntimeNotAvailable`.
@@ -1148,8 +1151,13 @@ spec:
 - `spec.resources.memory`, when set, is the service's memory charge in place
   of the MetalRuntime's `memory`; the agent ignores it for every other Metal
   runtime.
-- The engine's arguments come only from the MetalRuntime: `extraArgs` is
-  refused with `ExtraArgsRejected`.
+- `spec.extraArgs` is appended after the MetalRuntime's `args`, with the same
+  placeholders replaced. It is refused with `ExtraArgsRejected` when it
+  carries a placeholder `args` does not take, or sets a flag that `args`
+  passes `{bindHost}` or `{port}` with (such as `--host` or `--port=`), which
+  decide where the engine listens. The agent knows no other flag of a
+  MetalRuntime engine, so whoever may edit an InferenceService can pass it
+  any other flag.
 - Editing a MetalRuntime, a host's copy of its binary moving, or a
   `spec.image` that resolves to another digest, restarts the services that
   use it. Deleting it stops them, and a restarted agent stops,

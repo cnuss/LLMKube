@@ -333,6 +333,12 @@ func (a *MetalAgent) checkExtraArgs(
 	if len(args) == 0 {
 		return nil
 	}
+	if inferencev1alpha1.IsMetalRuntimeName(runtime) {
+		if msg := a.metalRuntimeExtraArgsRefusal(isvc, args); msg != "" {
+			return a.refuseStart(ctx, isvc, EventReasonExtraArgsRejected, msg)
+		}
+		return nil
+	}
 	err := policy.CheckExtraArgs(policy.ArgsInput{
 		Runtime:     runtime,
 		Args:        args,
