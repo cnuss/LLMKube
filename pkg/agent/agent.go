@@ -2646,6 +2646,7 @@ func (a *MetalAgent) processMemInfoSnapshot() []processMemInfo {
 		infos = append(infos, processMemInfo{
 			Name: p.Name,
 			PID:  p.PID,
+			VM:   p.Executor == inferencev1alpha1.ExecutorVZ,
 		})
 	}
 	return infos
