@@ -119,7 +119,8 @@ func TestBuildVMEngineSpec_RefusesWhatAVMCannotResolve(t *testing.T) {
 }
 
 // TestVMEngineArgsAreThePodArgs is the single-source guard: a VM runs the
-// args the controller renders into the service's Pod, the listener aside.
+// args the controller renders into the service's Pod, the listener and the
+// VM's load mode aside.
 func TestVMEngineArgsAreThePodArgs(t *testing.T) {
 	isvc := vmISVC()
 	isvc.Spec.ContextSize = ptr.To[int32](16384)
@@ -150,7 +151,11 @@ func TestVMEngineArgsAreThePodArgs(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := listener(vmArgs, "--host"), listener(podArgs, "--host", "--port"); !slices.Equal(got, want) {
+	if i := slices.Index(vmArgs, "--load-mode"); i < 0 || i+1 >= len(vmArgs) || vmArgs[i+1] != vmLoadMode {
+		t.Errorf("VM args %v lack --load-mode %s", vmArgs, vmLoadMode)
+	}
+	got, want := listener(vmArgs, "--host", "--load-mode"), listener(podArgs, "--host", "--port")
+	if !slices.Equal(got, want) {
 		t.Fatalf("VM args without the listener:\n%v\nPod args without the listener:\n%v", got, want)
 	}
 }
