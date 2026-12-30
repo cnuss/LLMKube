@@ -131,15 +131,19 @@ func (a *MetalAgent) handleStartProcessError(
 	if errors.As(startErr, &digestErr) {
 		a.digestMismatches.record(
 			types.NamespacedName{Namespace: model.Namespace, Name: model.Name},
-			model.Spec.Source, model.Spec.SHA256, digestErr,
+			model.Spec.Source, modelWeightsDigest(model), digestErr,
 		)
 		return a.refuseStart(ctx, isvc, EventReasonModelDigestMismatch, digestErr.Error())
+	}
+	var fileSetErr *ModelFileSetNotServableError
+	if errors.As(startErr, &fileSetErr) {
+		return a.refuseStart(ctx, isvc, EventReasonRuntimeCannotServeSource, fileSetErr.Error())
 	}
 	var tooLargeErr *ModelDownloadTooLargeError
 	if errors.As(startErr, &tooLargeErr) {
 		a.digestMismatches.record(
 			types.NamespacedName{Namespace: model.Namespace, Name: model.Name},
-			model.Spec.Source, model.Spec.SHA256, tooLargeErr,
+			model.Spec.Source, modelWeightsDigest(model), tooLargeErr,
 		)
 		return a.refuseStart(ctx, isvc, EventReasonModelDownloadTooLarge, tooLargeErr.Error())
 	}
@@ -180,7 +184,8 @@ func (a *MetalAgent) handleStartProcessError(
 
 // checkModelPreflight runs the Model-derived pre-flight refusal checks that
 // must all happen before memory admission (checkModelPaths, then
-// checkSourceSecret, then checkModelCacheSlot, then checkModelDigestMemo),
+// checkSourceSecret, then checkModelCacheSlot, then checkModelFileSet, then
+// checkModelDigestMemo),
 // returning the first refusal. Combined into one call from reconcileProcess, rather than
 // sequential `if err != nil { return err }` blocks there, purely to keep that
 // function's cyclomatic complexity under the linter's threshold; see
@@ -197,6 +202,9 @@ func (a *MetalAgent) checkModelPreflight(
 		return err
 	}
 	if err := a.checkModelCacheSlot(ctx, isvc, model, runtime); err != nil {
+		return err
+	}
+	if err := a.checkModelFileSet(ctx, isvc, model, runtime); err != nil {
 		return err
 	}
 	return a.checkModelDigestMemo(ctx, isvc, model)
@@ -233,10 +241,10 @@ func (a *MetalAgent) checkModelCacheSlot(
 
 // checkModelDigestMemo refuses a Model this agent already found to have a
 // mismatching SHA256, or a download over --max-download-size, for its CURRENT
-// spec.source and spec.sha256, without letting StartProcess download it
+// spec.source and modelWeightsDigest, without letting StartProcess download it
 // again: the memo (a.digestMismatches) was populated by
 // handleStartProcessError on a prior reconcile and self-invalidates the
-// moment source or sha256 changes (digestMismatchMemo.check), so an edited
+// moment the source or the weights digest changes (digestMismatchMemo.check), so an edited
 // Model always gets a fresh download attempt. A no-op when the Model has no
 // recorded refusal. A Model without spec.sha256 is checked too, since an
 // over-cap download can be recorded for one (a digest mismatch cannot).
@@ -244,7 +252,7 @@ func (a *MetalAgent) checkModelDigestMemo(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model,
 ) error {
 	modelKey := types.NamespacedName{Namespace: model.Namespace, Name: model.Name}
-	memoErr := a.digestMismatches.check(modelKey, model.Spec.Source, model.Spec.SHA256)
+	memoErr := a.digestMismatches.check(modelKey, model.Spec.Source, modelWeightsDigest(model))
 	var tooLargeErr *ModelDownloadTooLargeError
 	switch {
 	case memoErr == nil:

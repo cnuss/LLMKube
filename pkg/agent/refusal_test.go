@@ -1216,7 +1216,8 @@ func TestEnsureProcess_SpecChangeToMemoizedMismatchRefusedWithoutDownload(t *tes
 	a, ex, _ := refusalFixture(t, MetalAgentConfig{}, isvc, refusalModel(), bad)
 	respawnFixtureProcess(a)
 	a.digestMismatches.noteRef("default/svc", types.NamespacedName{Namespace: "default", Name: refusalModelName})
-	a.digestMismatches.record(types.NamespacedName{Namespace: "default", Name: bad.Name}, bad.Spec.Source, "aaaa",
+	a.digestMismatches.record(types.NamespacedName{Namespace: "default", Name: bad.Name}, bad.Spec.Source,
+		modelWeightsDigest(bad),
 		&ModelDigestMismatchError{Path: "/models/bad/m.gguf", Expected: "aaaa", Computed: "bbbb"})
 
 	err := a.ensureProcess(context.Background(), isvc)

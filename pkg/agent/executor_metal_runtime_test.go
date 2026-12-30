@@ -395,9 +395,67 @@ type recordingDownloader struct {
 	sources []string
 }
 
-func (d *recordingDownloader) ensureRecordedModel(_ context.Context, config ExecutorConfig) (string, error) {
+func (d *recordingDownloader) ensureRecordedModel(_ context.Context, config ExecutorConfig) (stagedModelFiles, error) {
 	d.sources = append(d.sources, config.ModelSource)
-	return d.path, nil
+	return stagedModelFiles{PrimaryPath: d.path}, nil
+}
+
+// TestMetalRuntimeResolveModelPath_StagedFileSet: a MetalRuntime is handed the
+// staged directory of a file set whose format is not gguf (a safetensors
+// model with nested files) and files[0] of a gguf set.
+func TestMetalRuntimeResolveModelPath_StagedFileSet(t *testing.T) {
+	// stagedConfig is cfg for model, staged by a downloader that fetches from
+	// a stand-in for huggingface.co serving files of repo.
+	stagedConfig := func(t *testing.T, repo string, files map[string]string,
+		model *inferencev1alpha1.Model) (*MetalRuntimeExecutor, ExecutorConfig) {
+		e, cfg, _ := metalRuntimeFixture(t, "exit 0\n")
+		serveHFRepo(t, repo, files)
+		e.downloader = hfTestExecutor(t, e.modelStorePath)
+		staged := buildExecutorConfig(refusalISVC("svc"), model, executorBaseConfig{})
+		cfg.ModelSource, cfg.ModelName = staged.ModelSource, staged.ModelName
+		cfg.ModelFileSet, cfg.ModelFormat = staged.ModelFileSet, staged.ModelFormat
+		return e, cfg
+	}
+
+	t.Run("safetensors with nested files is the staged directory", func(t *testing.T) {
+		files := map[string]string{ //nolint:gosec // G101: tokenizer file names, not credentials
+			"model.safetensors":        "weights",
+			"config.json":              "{}",
+			"encoder/config.json":      "{}",
+			"tokenizer/tokenizer.json": "{}",
+		}
+		model := fileSetModel("example-org/classifier", "safetensors",
+			[]string{"model.safetensors", "config.json", "encoder/config.json", "tokenizer/tokenizer.json"})
+		e, cfg := stagedConfig(t, "example-org/classifier", files, model)
+		got, err := e.resolveModelPath(context.Background(), cfg)
+		want := stagedModelDir(e.modelStorePath, model.Name, cfg.ModelFileSet.StagingKey)
+		if err != nil || got != want {
+			t.Fatalf("resolveModelPath = %q, %v; want the staged directory %q", got, err, want)
+		}
+		for name := range files {
+			if _, err := os.Stat(filepath.Join(got, filepath.FromSlash(name))); err != nil {
+				t.Errorf("%s is not in the directory handed to the MetalRuntime: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("gguf set is files[0]", func(t *testing.T) {
+		files := map[string]string{
+			"Qwen3-0.6B-Q8_0-00001-of-00002.gguf": "one", "Qwen3-0.6B-Q8_0-00002-of-00002.gguf": "two",
+		}
+		model := fileSetModel("Qwen/Qwen3-0.6B-GGUF", "gguf",
+			[]string{"Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "Qwen3-0.6B-Q8_0-00002-of-00002.gguf"})
+		e, cfg := stagedConfig(t, "Qwen/Qwen3-0.6B-GGUF", files, model)
+		got, err := e.resolveModelPath(context.Background(), cfg)
+		want := filepath.Join(stagedModelDir(e.modelStorePath, model.Name, cfg.ModelFileSet.StagingKey),
+			"Qwen3-0.6B-Q8_0-00001-of-00002.gguf")
+		if err != nil || got != want {
+			t.Fatalf("resolveModelPath = %q, %v; want files[0] %q", got, err, want)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(got), "Qwen3-0.6B-Q8_0-00002-of-00002.gguf")); err != nil {
+			t.Errorf("the second shard is not beside files[0]: %v", err)
+		}
+	})
 }
 
 func TestMetalRuntimeResolveModelPath(t *testing.T) {

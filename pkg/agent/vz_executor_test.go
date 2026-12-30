@@ -50,7 +50,7 @@ func TestBuildVMEngineSpec_Defaults(t *testing.T) {
 		spec.CPUs != defaultVMCPUs || spec.MemoryMiB != defaultVMMemoryBytes>>20 || !spec.MetalGPU {
 		t.Errorf("spec = %+v, want the mtlv image, the image entrypoint, no env, default resources, the Metal GPU", spec)
 	}
-	args, _ := spec.Args("/models/m.gguf")
+	args, _ := spec.Args("/models/m.gguf", "")
 	want := []string{"--model", "/models/m.gguf", "--host", enginecontainer.VMGuestSocketPath,
 		"--alias", refusalModelName, "--n-gpu-layers", "99", "--metrics", "--load-mode", vmLoadMode}
 	if !slices.Equal(args, want) {
@@ -67,7 +67,7 @@ func TestBuildVMEngineSpec_KeepsTheServicesLoadMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildVMEngineSpec: %v", err)
 	}
-	args, _ := spec.Args("/models/m.gguf")
+	args, _ := spec.Args("/models/m.gguf", "")
 	if slices.Contains(args, "--load-mode") || !slices.Contains(args, "-lm") {
 		t.Errorf("args = %v, want the service's -lm mmap and no default --load-mode", args)
 	}
@@ -137,7 +137,7 @@ func TestVMEngineArgsAreThePodArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildVMEngineSpec: %v", err)
 	}
-	vmArgs, _ := spec.Args("/models/m.gguf")
+	vmArgs, _ := spec.Args("/models/m.gguf", "")
 	podArgs := (&controller.LlamaCppBackend{}).BuildArgs(isvc, model, "/models/m.gguf", "", 8080)
 
 	listener := func(args []string, flags ...string) []string {
@@ -340,7 +340,7 @@ func TestComputeSpecHash_CoversEveryVMEngineField(t *testing.T) {
 		if err != nil {
 			return renderedEngine{Err: err.Error()}
 		}
-		args, _ := spec.Args("/models/m.gguf")
+		args, _ := spec.Args("/models/m.gguf", "")
 		spec.Args = nil
 		return renderedEngine{Spec: *spec, Args: args}
 	}

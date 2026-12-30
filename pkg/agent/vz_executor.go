@@ -59,7 +59,7 @@ type VMEngineSpec struct {
 	MetalGPU bool
 	// Args renders the container's args for the model file's path inside
 	// the VM; warnings name spec fields its extraArgs override.
-	Args func(guestModelPath string) (args []string, warnings []error)
+	Args func(guestModelPath, guestMmprojPath string) (args []string, warnings []error)
 }
 
 // vzExecutorRefusal returns why this agent cannot run the service in a VM,
@@ -109,9 +109,9 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 		CPUs:      cpus,
 		MemoryMiB: int(memoryBytes >> 20),
 		MetalGPU:  metalGPU,
-		Args: func(guestModelPath string) ([]string, []error) {
+		Args: func(guestModelPath, guestMmprojPath string) ([]string, []error) {
 			gpu := enginecontainer.GPU{Present: metalGPU, Count: 1}
-			args, warnings := enginecontainer.LlamaCppArgs(isvc, model, guestModelPath, "", "", gpu,
+			args, warnings := enginecontainer.LlamaCppArgs(isvc, model, guestModelPath, "", guestMmprojPath, gpu,
 				enginecontainer.Listener{UnixSocketPath: enginecontainer.VMGuestSocketPath})
 			_, args = enginecontainer.CommandAndArgs(isvc, nil, args)
 			if !hasLoadModeExtraArg(args) {

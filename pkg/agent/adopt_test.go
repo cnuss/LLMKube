@@ -137,13 +137,13 @@ func TestAdopt_HealthyEngineIsAdopted(t *testing.T) {
 	writeSpawned(t, a)
 	started := time.Date(2026, 10, 18, 9, 0, 0, 0, time.UTC)
 	writeRunning(t, a, &ManagedProcess{Name: "svc", Namespace: "default", PID: 4242, Port: 18080,
-		Runtime: runtimeLlamaServer, SpecHash: "h", AdmittedBytes: 40 << 30, StartedAt: started,
+		Runtime: runtimeLlamaServer, SpecHash: "h", ModelWeightsDigest: "w", AdmittedBytes: 40 << 30, StartedAt: started,
 		Priority: "high", EvictionProtection: true, ModelPath: "/m/x.gguf"})
 	before := testutil.ToFloat64(engineAdoptionsTotal.WithLabelValues(adoptionAdopted))
 
 	adopted := a.adoptEngines(context.Background())
 	p := a.processes["default/svc"]
-	if !adopted["default/svc"] || p == nil || !p.Healthy || p.SpecHash != "h" ||
+	if !adopted["default/svc"] || p == nil || !p.Healthy || p.SpecHash != "h" || p.ModelWeightsDigest != "w" ||
 		p.AdmittedBytes != 40<<30 || p.Port != 18080 {
 		t.Fatalf("adopted=%v process=%+v, want the recorded engine adopted with its fields", adopted, p)
 	}

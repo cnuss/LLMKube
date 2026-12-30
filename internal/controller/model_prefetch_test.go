@@ -2020,7 +2020,7 @@ var _ = Describe("Model Prefetch", func() {
 				Mmproj:  "mmproj-BF16.gguf", MmprojDest: "UD-IQ4_XS/mmproj-BF16.gguf",
 			}
 			jobModel := prefetchJobModel(m, plan)
-			Expect(jobModel.Spec.Files).To(Equal(plan.entries()))
+			Expect(jobModel.Spec.Files).To(Equal(plan.Entries()))
 			reresolved, err := ResolveFileSet(jobModel.Spec.Files, jobModel.Spec.Mmproj, nil, jobModel.Spec.FileDestinations)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(reresolved.Primary).To(Equal(plan.Primary))

@@ -84,7 +84,7 @@ func vmExecutorFixture(t *testing.T, script string) (*VMExecutor, ExecutorConfig
 			CPUs:      6,
 			MemoryMiB: 3072,
 			MetalGPU:  true,
-			Args: func(guestModelPath string) ([]string, []error) {
+			Args: func(guestModelPath, _ string) ([]string, []error) {
 				return []string{"--model", guestModelPath, "--host", "/run/llmkube-engine.sock"}, nil
 			},
 		},
@@ -245,5 +245,80 @@ func TestVMStartProcess_RefusesConfigWithoutVMEngine(t *testing.T) {
 	cfg.VMEngine = nil
 	if _, err := e.StartProcess(context.Background(), cfg); err == nil {
 		t.Fatal("StartProcess started a VM for a config without a VM engine spec")
+	}
+}
+
+// TestVMModelShare: a staged file set is shared from its staged directory, so
+// split shards, a projector and subdirectories are all in the guest, at their
+// paths under it; a single file is shared from the directory holding it.
+func TestVMModelShare(t *testing.T) {
+	dir := filepath.Join("/store", "m", "5fc57c3f1d2c9628")
+	set := stagedModelFiles{
+		Dir:         dir,
+		PrimaryPath: filepath.Join(dir, "Q8_0", "model-00001-of-00002.gguf"),
+		MmprojPath:  filepath.Join(dir, "mmproj-F16.gguf"),
+	}
+	share := vmModelShareFor(set)
+	for host, guest := range map[string]string{
+		set.PrimaryPath: "/models/Q8_0/model-00001-of-00002.gguf",
+		filepath.Join(dir, "Q8_0", "model-00002-of-00002.gguf"): "/models/Q8_0/model-00002-of-00002.gguf",
+		set.MmprojPath:                      "/models/mmproj-F16.gguf",
+		set.ServedPath("safetensors", true): "/models",
+		"":                                  "",
+	} {
+		if share.hostDir != dir || share.guestPath(host) != guest {
+			t.Errorf("share %q: guestPath(%q) = %q, want %q", share.hostDir, host, share.guestPath(host), guest)
+		}
+	}
+	file := filepath.Join("/store", "m", "model.gguf")
+	single := vmModelShareFor(stagedModelFiles{PrimaryPath: file})
+	if single.hostDir != filepath.Join("/store", "m") || single.guestPath(file) != "/models/model.gguf" {
+		t.Errorf("single file share = %q, guest %q", single.hostDir, single.guestPath(file))
+	}
+}
+
+// TestVMStartProcess_StagedFileSet: a VM serving a staged GGUF set shares the
+// staged directory and is handed files[0] and the projector at their guest
+// paths.
+func TestVMStartProcess_StagedFileSet(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	e, cfg, _ := vmExecutorFixture(t, recordCmd(`printf '%s\n' "$@"`, argsFile)+"exec sleep 60\n")
+	port := healthyPort(t)
+	e.allocatePort = func() (int, error) { return port, nil }
+	model := fileSetModel("Qwen/Qwen3-0.6B-GGUF", "gguf",
+		[]string{"Q8_0/Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen3-0.6B-Q8_0-00002-of-00002.gguf"})
+	model.Spec.Mmproj = "mmproj-F16.gguf"
+	staged := buildExecutorConfig(refusalISVC("svc"), model, executorBaseConfig{})
+	cfg.ModelSource, cfg.ModelFileSet, cfg.ModelFormat = staged.ModelSource, staged.ModelFileSet, staged.ModelFormat
+	dir := stagedModelDir(e.models.modelStorePath, cfg.ModelName, cfg.ModelFileSet.StagingKey)
+	for _, name := range []string{
+		"Q8_0/Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen3-0.6B-Q8_0-00002-of-00002.gguf", "mmproj-F16.gguf",
+	} {
+		hostPath := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(hostPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hostPath, []byte("staged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.VMEngine.Args = func(guestModelPath, guestMmprojPath string) ([]string, []error) {
+		return []string{"--model", guestModelPath, "--mmproj", guestMmprojPath}, nil
+	}
+
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	t.Cleanup(func() { _ = e.StopProcess(proc.PID) })
+	got := strings.Split(strings.TrimSuffix(string(childFile(t, argsFile)), "\n"), "\n")
+	share := slices.Index(got, "--read-only-share")
+	if share < 0 || got[share+1] != dir+":/models" {
+		t.Errorf("vm argv %q: want --read-only-share %s:/models", got, dir)
+	}
+	engine := got[slices.Index(got, "--")+1:]
+	want := []string{"--model", "/models/Q8_0/Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "--mmproj", "/models/mmproj-F16.gguf"}
+	if !slices.Equal(engine, want) {
+		t.Errorf("engine args = %q, want %q", engine, want)
 	}
 }

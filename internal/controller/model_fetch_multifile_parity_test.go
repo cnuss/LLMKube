@@ -153,7 +153,7 @@ func (fx multiFixture) plan(t *testing.T, dir string) modelfetch.Plan {
 		// source as-is when absolute, the base-joined source for a repo-
 		// relative rename, and "" when the base serves the file (the engine
 		// joins plan.Source with its path at fetch time).
-		effective := staging.fetchURL(name, base)
+		effective := staging.FetchURL(name, base)
 		urlOut := source
 		if source != "" && !strings.Contains(source, "://") {
 			urlOut = effective

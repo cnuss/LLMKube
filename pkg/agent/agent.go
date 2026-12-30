@@ -569,8 +569,13 @@ type ManagedProcess struct {
 	// to detect spec drift on UPDATED events and respawn instead of no-oping.
 	SpecHash string
 
+	// ModelWeightsDigest is modelWeightsDigest of the Model the engine loaded.
+	// Empty on an engine adopted from a record that predates it.
+	ModelWeightsDigest string
+
 	// EngineImageDigest is the manifest digest of the image whose entrypoint
-	// the engine runs; empty for an engine that runs no image.
+	// the engine runs; empty for an engine that runs no image, and on one
+	// adopted from a record that predates it, which ran none.
 	EngineImageDigest string
 
 	// Priority is the InferenceService.Spec.Priority enum value
@@ -1212,6 +1217,8 @@ func buildExecutorConfig(
 		ServedModelName:        servedModelName(isvc, model),
 		SourceSecret:           sourceSecretKeyFor(model.Namespace, model.Spec.SourceSecretRef),
 		SHA256:                 model.Spec.SHA256,
+		ModelFileSet:           modelFileSetFor(model),
+		ModelFormat:            model.Spec.Format,
 		GPULayers:              base.GPULayers,
 		ContextSize:            base.ContextSize,
 		RopeScalingType:        ropeType,
@@ -1567,9 +1574,11 @@ func (a *MetalAgent) fetchModelThenStopStale(
 		return nil, a.retryIfTransient(isvc, modelErr)
 	}
 	if existing != nil {
-		a.logger.Infow("spec changed; restarting process to pick up new flags",
+		a.logger.Infow("spec, model weights or engine image changed; restarting the engine",
 			"namespace", isvc.Namespace, "name", isvc.Name,
-			"oldSpecHash", existing.SpecHash, "newSpecHash", desiredHash)
+			"oldSpecHash", existing.SpecHash, "newSpecHash", desiredHash,
+			"oldModelWeightsDigest", existing.ModelWeightsDigest, "newModelWeightsDigest", modelWeightsDigest(model),
+			"oldEngineImageDigest", existing.EngineImageDigest)
 		if err := a.teardownProcess(ctx, key); err != nil {
 			return nil, fmt.Errorf("failed to stop process before respawn: %w", err)
 		}
@@ -1644,20 +1653,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 		return nil
 	}
 
-	if exists && a.runsDesiredSpec(existing.SpecHash, isvc) && a.sameEngineImage(ctx, isvc, key, existing) {
-		a.refreshEvictionPolicy(key, isvc)
-		// An unhealthy process is left to the health monitor, which stops
-		// it and restarts it after healthFailureThreshold consecutive
-		// failed probes. Starting a new engine here would leave this one
-		// running untracked, with its weights still wired (#2077).
-		a.logger.Debugw("inference service already has a process with matching spec",
-			"key", key, "healthy", existing.Healthy)
-		// Charge an adopted engine what admission would charge today, then
-		// re-fit the engine's charge against the budget its Model sets now and
-		// report or clear the standing report (#2535, #2597).
-		if !a.reestimateAdoptedCharge(ctx, isvc, key, existing) {
-			a.recheckServingCharge(ctx, isvc, key, existing)
-		}
+	if exists && a.keepRunningEngine(ctx, isvc, key, existing) {
 		return nil
 	}
 
@@ -1817,6 +1813,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	// Stamp the spec hash onto the process so future ensureProcess calls
 	// can detect drift via simple string compare.
 	process.SpecHash = desiredHash
+	process.ModelWeightsDigest = modelWeightsDigest(model)
 	// Capture the workload's priority enum at spawn time so the eviction
 	// selector can rank running processes without re-reading the CRD.
 	process.Priority = isvc.Spec.Priority
@@ -3000,6 +2997,9 @@ func (a *MetalAgent) estimateModelMemory(
 	// sized like a local source.
 	filename := filepath.Base(model.Spec.Source)
 	localPath := filepath.Join(a.config.ModelStorePath, model.Name, filename)
+	if staged, size, ok := stagedFileSetSize(a.config.ModelStorePath, model); ok && fileSizeBytes == 0 {
+		fileSizeBytes, headerPath = size, staged.PrimaryPath
+	}
 	if fileSizeBytes == 0 {
 		if size, err := localModelSize(localPath); err == nil {
 			fileSizeBytes = size
@@ -3154,6 +3154,10 @@ func (a *MetalAgent) hailoBlobSource(model *inferencev1alpha1.Model) (string, er
 func (a *MetalAgent) probeRemoteModelSize(
 	ctx context.Context, model *inferencev1alpha1.Model,
 ) (size uint64, probed bool, err error) {
+	if modelFileSetFor(model) != nil {
+		size, err = a.probeFileSetSize(ctx, model)
+		return size, true, err
+	}
 	source := model.Spec.Source
 	if inferencev1alpha1.IsHailoSource(source) {
 		if source, err = a.hailoBlobSource(model); err != nil {
@@ -3299,6 +3303,94 @@ func (a *MetalAgent) desiredSpecHash(isvc *inferencev1alpha1.InferenceService) s
 // runsDesiredSpec is sameEngineSpec against desiredSpecHash.
 func (a *MetalAgent) runsDesiredSpec(stored string, isvc *inferencev1alpha1.InferenceService) bool {
 	return sameEngineSpec(stored, isvc, a.metalRuntimeDigest(isvc))
+}
+
+// keepRunningEngine reports whether existing, the engine running for isvc,
+// already runs its spec, its Model's weights and its engine image, and if so
+// keeps it.
+func (a *MetalAgent) keepRunningEngine(
+	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, existing *ManagedProcess,
+) bool {
+	if !a.runsDesiredSpec(existing.SpecHash, isvc) || !a.sameModelWeights(ctx, isvc, key, existing) ||
+		!a.sameEngineImage(ctx, isvc, key, existing) {
+		return false
+	}
+	a.refreshEvictionPolicy(key, isvc)
+	// An unhealthy process is left to the health monitor, which stops
+	// it and restarts it after healthFailureThreshold consecutive
+	// failed probes. Starting a new engine here would leave this one
+	// running untracked, with its weights still wired (#2077).
+	a.logger.Debugw("inference service already has a process with matching spec",
+		"key", key, "healthy", existing.Healthy)
+	// Charge an adopted engine what admission would charge today, then
+	// re-fit the engine's charge against the budget its Model sets now and
+	// report or clear the standing report (#2535, #2597).
+	if !a.reestimateAdoptedCharge(ctx, isvc, key, existing) {
+		a.recheckServingCharge(ctx, isvc, key, existing)
+	}
+	return true
+}
+
+// modelWeightsDigest is a hash of the Model fields that pin the weights an
+// engine loads, and the format that picks the path it is handed. A change to
+// any of them restarts the engine; the rest of the Model spec does not. Every
+// field is omitempty, so a field added here leaves the digest of a Model that
+// does not set it unchanged.
+func modelWeightsDigest(model *inferencev1alpha1.Model) string {
+	if model == nil {
+		return ""
+	}
+	pinned := struct {
+		Source           string                                     `json:",omitempty"`
+		Format           string                                     `json:",omitempty"`
+		SHA256           string                                     `json:",omitempty"`
+		Files            []string                                   `json:",omitempty"`
+		Mmproj           string                                     `json:",omitempty"`
+		FileSHA256       map[string]inferencev1alpha1.SHA256Digest  `json:",omitempty"`
+		FileDestinations map[string]inferencev1alpha1.CacheDestPath `json:",omitempty"`
+	}{
+		Source:           model.Spec.Source,
+		Format:           model.Spec.Format,
+		SHA256:           model.Spec.SHA256,
+		Files:            model.Spec.Files,
+		Mmproj:           model.Spec.Mmproj,
+		FileSHA256:       model.Spec.FileSHA256,
+		FileDestinations: model.Spec.FileDestinations,
+	}
+	b, err := json.Marshal(pinned)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// sameModelWeights reports whether the engine p runs for isvc loaded the
+// weights its Model pins now. An engine with no digest (adopted from an older
+// agent's record) takes the current Model's digest and is kept, so the agent
+// upgrade restarts no engine. A Model that cannot be read keeps the engine,
+// as a missing Model does (#2411).
+func (a *MetalAgent) sameModelWeights(
+	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, p *ManagedProcess,
+) bool {
+	model, err := a.fetchModelForReconcile(ctx, isvc)
+	if err != nil {
+		return true
+	}
+	current := modelWeightsDigest(model)
+	a.mu.Lock()
+	recorded, pid := p.ModelWeightsDigest, p.PID
+	if recorded == "" {
+		p.ModelWeightsDigest = current
+	}
+	a.mu.Unlock()
+	if recorded != "" {
+		return recorded == current
+	}
+	if err := a.engineRecords.WriteModelWeightsDigest(p.Namespace, p.Name, pid, current); err != nil {
+		a.logger.Warnw("could not record the adopted engine's model weights digest", "key", key, "error", err)
+	}
+	return true
 }
 
 // computeSpecHash returns a stable hash of the InferenceServiceSpec fields that,

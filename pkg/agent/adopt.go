@@ -252,9 +252,10 @@ func (a *MetalAgent) storeAdopted(rec engineRecord, healthy, hailo bool) {
 	a.processes[key] = &ManagedProcess{
 		Name: rec.Name, Namespace: rec.Namespace, PID: rec.PID, PGID: rec.PGID, StartToken: rec.StartToken,
 		Port: rec.Port, ModelPath: rec.ModelPath, ModelID: rec.ModelID, StartedAt: rec.StartedAt, Healthy: healthy,
-		SpecHash: rec.SpecHash, Priority: rec.Priority, EvictionProtection: rec.EvictionProtection,
-		Runtime: rec.Runtime, MetalRuntime: rec.MetalRuntime, AdmittedBytes: rec.AdmittedBytes, Adopted: true,
-		EngineImageDigest: rec.EngineImageDigest, logPath: rec.LogPath, Hailo: hailo,
+		SpecHash: rec.SpecHash, ModelWeightsDigest: rec.ModelWeightsDigest, Priority: rec.Priority,
+		EvictionProtection: rec.EvictionProtection, Runtime: rec.Runtime, MetalRuntime: rec.MetalRuntime,
+		AdmittedBytes: rec.AdmittedBytes, Adopted: true, EngineImageDigest: rec.EngineImageDigest,
+		logPath: rec.LogPath, Hailo: hailo,
 	}
 	if hailo && a.hailoOwner == "" {
 		a.hailoOwner = key

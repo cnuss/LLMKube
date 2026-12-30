@@ -108,13 +108,13 @@ func (f *cleanupFixture) service(modelRef string, extraArgs ...string) *inferenc
 func (f *cleanupFixture) start(ns, file string) string {
 	f.t.Helper()
 	exec := f.agent.executors[runtimeLlamaServer].(*MetalExecutor)
-	path, err := exec.ensureRecordedModel(f.t.Context(), ExecutorConfig{
+	staged, err := exec.ensureRecordedModel(f.t.Context(), ExecutorConfig{
 		Namespace: ns, ModelName: "m", ModelSource: f.url + "/" + file,
 	})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return path
+	return staged.PrimaryPath
 }
 
 func (f *cleanupFixture) pass() {

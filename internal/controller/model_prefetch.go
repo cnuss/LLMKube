@@ -416,7 +416,7 @@ func prefetchFingerprint(model *inferencev1alpha1.Model, plan *StagingPlan) stri
 	_, _ = fmt.Fprintf(h, "%s\n", effectiveModelCacheKey(model))
 	_, _ = fmt.Fprintf(h, "sha256=%s\n", strings.ToLower(model.Spec.SHA256))
 	if plan != nil {
-		for _, f := range plan.entries() {
+		for _, f := range plan.Entries() {
 			_, _ = fmt.Fprintf(h, "%s\n", f)
 		}
 		// The destinations too, but only when a rename actually moved a file
@@ -482,7 +482,7 @@ func prefetchJobModel(model *inferencev1alpha1.Model, plan *StagingPlan) *infere
 	jobModel := model.DeepCopy()
 	seedPrefetchCacheKey(jobModel)
 	if plan != nil {
-		jobModel.Spec.Files = plan.entries()
+		jobModel.Spec.Files = plan.Entries()
 		if dests := reverseDestinations(plan); len(dests) > 0 {
 			jobModel.Spec.FileDestinations = dests
 		}
@@ -493,7 +493,7 @@ func prefetchJobModel(model *inferencev1alpha1.Model, plan *StagingPlan) *infere
 // reverseDestinations inverts the plan's destination→source mapping back into
 // spec.fileDestinations form (source entry → destination), for the entries
 // that carry an explicit source. The result keys every renamed source by the
-// exact spelling plan.entries() produced, so re-resolving those entries with
+// exact spelling plan.Entries() produced, so re-resolving those entries with
 // it reproduces the plan's layout.
 func reverseDestinations(plan *StagingPlan) map[string]inferencev1alpha1.CacheDestPath {
 	var dests map[string]inferencev1alpha1.CacheDestPath

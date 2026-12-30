@@ -184,9 +184,9 @@ func TestPoll_ModelRecreatedWithNewSpecRestarts(t *testing.T) {
 	}
 }
 
-// TestPoll_ModelEditedInPlaceDoesNotRestart: an in-place Model edit keeps the
-// engine, as before #2411; only a re-created Model with a new spec restarts
-// it.
+// TestPoll_ModelEditedInPlaceDoesNotRestart: an in-place Model edit outside
+// its weights digest sends nothing, as before #2411; an edit to its weights
+// is TestPoll_ModelEditedInPlaceDeliversTheService.
 func TestPoll_ModelEditedInPlaceDoesNotRestart(t *testing.T) {
 	f := newModelLookupFixture(t)
 	seen := map[string]string{}
@@ -197,7 +197,7 @@ func TestPoll_ModelEditedInPlaceDoesNotRestart(t *testing.T) {
 	if err := f.base.Get(ctx, client.ObjectKey{Namespace: "default", Name: lookupModelName}, model); err != nil {
 		t.Fatal(err)
 	}
-	model.Spec.Source = "https://example.com/edited.gguf"
+	model.Spec.Quantization = "Q4_K_M"
 	if err := f.base.Update(ctx, model); err != nil {
 		t.Fatal(err)
 	}

@@ -77,6 +77,40 @@ func TestEngineRecordStore_ProvisionalThenRunning(t *testing.T) {
 	}
 }
 
+// TestEngineRecordStore_ModelWeightsDigest: the digest is written with the
+// running record, set later on a record without one, and read back by an
+// agent that adopts the engine. A record of another PID is left as it is.
+func TestEngineRecordStore_ModelWeightsDigest(t *testing.T) {
+	s, dir := newTestRecordStore(t)
+	p := &ManagedProcess{Name: "a", Namespace: "default", PID: 4242, Port: 53111, Runtime: runtimeLlamaServer}
+	if err := s.WriteRunning(p); err != nil {
+		t.Fatalf("WriteRunning: %v", err)
+	}
+	if rec := readRecord(t, dir, "a"); rec["modelWeightsDigest"] != nil {
+		t.Fatalf("record = %v, want no modelWeightsDigest while the process has none", rec)
+	}
+	if err := s.WriteModelWeightsDigest("default", "a", 4343, "other-pid"); err != nil {
+		t.Fatalf("WriteModelWeightsDigest(other pid): %v", err)
+	}
+	if rec := readRecord(t, dir, "a"); rec["modelWeightsDigest"] != nil {
+		t.Fatalf("record = %v after a write for another PID, want it unchanged", rec)
+	}
+	if err := s.WriteModelWeightsDigest("default", "a", 4242, "d1"); err != nil {
+		t.Fatalf("WriteModelWeightsDigest: %v", err)
+	}
+	rec, ok := s.read("default", "a")
+	if !ok || rec.ModelWeightsDigest != "d1" || rec.State != engineRecordRunning || rec.Port != 53111 {
+		t.Fatalf("record = %+v, want the running record with modelWeightsDigest d1", rec)
+	}
+	p.ModelWeightsDigest = "d2"
+	if err := s.WriteRunning(p); err != nil {
+		t.Fatalf("WriteRunning: %v", err)
+	}
+	if rec := readRecord(t, dir, "a"); rec["modelWeightsDigest"] != "d2" {
+		t.Fatalf("record = %v, want modelWeightsDigest d2", rec)
+	}
+}
+
 func TestEngineRecordStore_WriteRunningPIDZero(t *testing.T) {
 	s, dir := newTestRecordStore(t)
 	p := &ManagedProcess{Name: "o", Namespace: "default", PID: 0, Port: 11434, Runtime: "ollama", ModelID: "llama3:8b"}

@@ -514,6 +514,13 @@ llama.cpp tuning fields) restarts its engine with the new arguments.
 once, without a restart, and so does a change of `replicas` between 1 and
 any higher count.
 
+An edit to the Model fields that pin its weights (`source`, `sha256`,
+`files`, `mmproj`, `fileSha256` and `fileDestinations`) restarts every engine
+serving it, as the same edit rolls the pod in-cluster. Other Model edits
+leave the engine running. An engine adopted from an agent release that did
+not record its Model is kept on the first reconcile after the upgrade and
+restarts on the next such edit.
+
 Upgrading from a release before 0.10.13, which had no adoption, reloads every
 model once. Adopted engines keep the flags, environment and llama.cpp build
 they started with. To apply new agent defaults or a new llama.cpp, stop the
@@ -1017,7 +1024,7 @@ these placeholders, whole or inside a longer argument:
 
 | Placeholder | Value |
 |---|---|
-| `{modelPath}` | The Model's file or directory: an absolute `spec.source` as is, a relative one under the model store, an empty one as `<store>/<Model name>`; an `http(s)://`, `hf://` or `s3://` source is downloaded into the model store first, as for llama.cpp. It can be an engine's own config file, such as Strata's run profile. The agent resolves the model only for a MetalRuntime that uses `{modelPath}`. |
+| `{modelPath}` | The Model's file or directory: an absolute `spec.source` as is, a relative one under the model store, an empty one as `<store>/<Model name>`; an `http(s)://`, `hf://` or `s3://` source is downloaded into the model store first, as for llama.cpp. A Model with `spec.files` is staged first: `{modelPath}` is its staged directory when `spec.format` is not `gguf` (a safetensors model with nested `tokenizer/` files is the folder), and `files[0]` of a GGUF set, the path the controller hands a runtime in-cluster. It can be an engine's own config file, such as Strata's run profile. The agent resolves the model only for a MetalRuntime that uses `{modelPath}`. |
 | `{port}` | The loopback port the agent picks for a binary, or `daemon.port`. |
 | `{bindHost}` | The address a binary must listen on (`127.0.0.1` unless the agent runs with `--legacy-direct-endpoints`). `args` only. |
 | `{servedModel}` | The model name clients send: `spec.modelRef` for a binary; for a daemon, its id for the Model (see [Daemons](#daemons)). |

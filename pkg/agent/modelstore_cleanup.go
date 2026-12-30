@@ -340,6 +340,7 @@ func (s *downloadRecords) drop(target storedRecord, asOf time.Time) (int64, erro
 		}
 		freed = fi.Size()
 		_ = os.Remove(sha256StampPath(slot))
+		_ = os.Remove(sourceStampPath(slot))
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return 0, err
 	}

@@ -273,7 +273,7 @@ func listRepoFilesResult(ctx context.Context, treeURL, filesJSON, destinationsJS
 		// knows: originNames, not the destinations, so a file renamed through
 		// spec.fileDestinations is still reported under its repo path.
 		staged := make(map[string]bool)
-		for _, f := range plan.originNames() {
+		for _, f := range plan.OriginNames() {
 			staged[f] = true
 		}
 		// ResolveFileSet over these alone expands to the same plan, and
