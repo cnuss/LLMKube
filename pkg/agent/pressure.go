@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -131,6 +132,12 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 	a.mu.Lock()
 	previous := a.lastPressureLevel
 	a.lastPressureLevel = level
+	switch {
+	case level != MemoryPressureNormal:
+		a.pressureNormalSince = time.Time{}
+	case a.pressureNormalSince.IsZero():
+		a.pressureNormalSince = a.now()
+	}
 	var restart []evictedRestart
 	if level == MemoryPressureNormal {
 		restart = a.restartCandidatesLocked(stats, level != previous)
@@ -252,6 +259,7 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 	a.pressureBlocked[key] = evictedService{
 		footprint: stats.ProcessFootprint[managedProcessFootprintKey(target)],
 		notBefore: a.nextEvictedRestartLocked(key),
+		charge:    target.AdmittedBytes,
 	}
 	delete(a.pressureRestarting, key)
 	a.mu.Unlock()

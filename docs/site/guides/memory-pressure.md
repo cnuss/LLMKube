@@ -126,9 +126,22 @@ the guard, the watchdog picks a target by these rules, in order:
    lowest to highest: `batch`, `low`, `normal`, `high`, `critical`.
 5. **Ties.** The largest footprint, then the oldest start.
 
-An evicted service stays stopped until pressure returns to Normal, so the
-controller cannot start it again into the same pressure. Once pressure is
-Normal and available memory has room for it, the agent starts it again.
+An evicted service stays stopped, so the controller cannot start it again
+into the same pressure. The agent starts it again only when all of these
+hold:
+
+- Pressure has been Normal for 2 minutes without a break. A Warning or
+  Critical sample starts the 2 minutes over.
+- Available memory, less the larger of the engine's footprint when it was
+  evicted and its memory charge, stays at or above the Warning threshold
+  (`--memory-pressure-warning`, 20% of total by default). The band between
+  that and the Critical threshold is the margin that keeps a service
+  evicted at Critical from coming straight back to it.
+- Its charge fits this host's memory budget next to the engines running.
+- Its restart backoff has passed. The first restart after an eviction does
+  not wait; a service evicted again less than 10 minutes after it came back
+  waits 1 minute, then 2, 4 and so on up to 30 minutes, and a service that
+  stays up for 10 minutes starts from no wait again.
 
 ## Turn on eviction
 

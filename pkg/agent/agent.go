@@ -433,6 +433,13 @@ type MetalAgent struct {
 	// ones the available memory has room for to pressureRestarting and
 	// queues their restart.
 	pressureBlocked map[string]evictedService
+	// pressureNormalSince is when the watchdog's level last became Normal;
+	// zero while it is not Normal. A blocked service restarts only once it
+	// has stayed Normal for restartSettleTime.
+	pressureNormalSince time.Time
+	// restartSettleTime is how long pressure must stay Normal before an
+	// evicted service restarts (defaultEvictedRestartSettle).
+	restartSettleTime time.Duration
 	// pressureRestarting holds evicted services whose restart is queued
 	// (queueRestart), until their engine is running or the restart is
 	// cancelled. Their footprint stays reserved against the headroom meanwhile.
@@ -790,6 +797,7 @@ func NewMetalAgent(config MetalAgentConfig) *MetalAgent {
 		downloadAllow:       safehttp.ParseAllowlist(config.AllowedDownloadHosts),
 		pressureBlocked:     make(map[string]evictedService),
 		pressureRestarting:  make(map[string]evictedService),
+		restartSettleTime:   defaultEvictedRestartSettle,
 		evictionBackoff:     make(map[string]*evictionBackoff),
 		pressureObserved:    make(map[string]MemoryPressureLevel),
 		starting:            make(map[string]bool),
