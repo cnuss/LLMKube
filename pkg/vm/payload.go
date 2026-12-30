@@ -29,9 +29,10 @@ import (
 	"strings"
 )
 
-// The guest kernel and the guest init are Linux files the darwin/arm64
-// agent carries (payload_embed.go), built by make build-metal-agent-vm or
-// the release workflow and never committed.
+// The guest kernel, the guest init and the API Remoting libraries
+// (apir_payload.go) are files the darwin/arm64 agent carries
+// (payload_embed.go), built by make build-metal-agent-vm or the release
+// workflow and never committed.
 
 // guestKernelName prefixes the extracted kernel's file name.
 const guestKernelName = "llmkube-vm-kernel"
@@ -91,22 +92,31 @@ func (f *EmbeddedFile) extractedPath(dir string) string {
 
 // EnsureExtracted returns the extracted file's path in dir after checking
 // its sha256, writing it again when it is missing or its contents changed.
-// The write goes to a temporary file in dir that is synced and renamed over
-// the path, so a reader never sees a partial file.
 func (f *EmbeddedFile) EnsureExtracted(dir string) (string, error) {
 	path := f.extractedPath(dir)
+	if err := f.ensureExtractedAt(dir, filepath.Base(path)); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// ensureExtractedAt is EnsureExtracted to fileName in dir. The write goes to
+// a temporary file in dir that is synced and renamed over the path, so a
+// reader never sees a partial file.
+func (f *EmbeddedFile) ensureExtractedAt(dir, fileName string) error {
+	path := filepath.Join(dir, fileName)
 	if sum, err := fileSHA256(path); err == nil && sum == f.SHA256 {
-		return path, nil
+		return nil
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create %s: %w", dir, err)
+		return fmt.Errorf("create %s: %w", dir, err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: a directory needs its execute bit
-		return "", fmt.Errorf("restrict %s: %w", dir, err)
+		return fmt.Errorf("restrict %s: %w", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, "."+f.name+"-*.tmp")
 	if err != nil {
-		return "", fmt.Errorf("extract %s: %w", f.name, err)
+		return fmt.Errorf("extract %s: %w", f.name, err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	err = f.decompress(tmp)
@@ -123,13 +133,13 @@ func (f *EmbeddedFile) EnsureExtracted(dir string) (string, error) {
 		err = os.Rename(tmp.Name(), path)
 	}
 	if err != nil {
-		return "", fmt.Errorf("extract %s to %s: %w", f.name, path, err)
+		return fmt.Errorf("extract %s to %s: %w", f.name, path, err)
 	}
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
-	return path, nil
+	return nil
 }
 
 func fileSHA256(path string) (string, error) {

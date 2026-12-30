@@ -19,7 +19,10 @@ limitations under the License.
 package vm
 
 import (
-	_ "embed"
+	"embed"
+	"io/fs"
+	"path"
+	"strings"
 )
 
 var (
@@ -27,9 +30,53 @@ var (
 	guestKernelGzip []byte
 	//go:embed payload/llmkube-vm-init.gz
 	guestInitGzip []byte
+	//go:embed payload/apir
+	apirPayloadFiles embed.FS
 )
 
 // GuestKernel is the guest kernel this agent carries.
 func GuestKernel() (*EmbeddedFile, error) {
 	return NewEmbeddedFile(guestKernelName, 0o400, guestKernelGzip)
+}
+
+// EmbeddedAPIRPayload is the API Remoting pair this agent carries.
+func EmbeddedAPIRPayload() (*APIRPayload, error) {
+	buildRecord, err := apirPayloadFiles.ReadFile("payload/apir/llama-cpp-build.json")
+	if err != nil {
+		return nil, err
+	}
+	hostLibraries, err := embeddedFilesIn("payload/apir/host", 0o500)
+	if err != nil {
+		return nil, err
+	}
+	guestFiles, err := embeddedFilesIn("payload/apir/guest", 0o755)
+	if err != nil {
+		return nil, err
+	}
+	return NewAPIRPayload(buildRecord, hostLibraries, guestFiles)
+}
+
+// embeddedFilesIn is every NAME.gz in dir as NAME.
+func embeddedFilesIn(dir string, mode fs.FileMode) ([]*EmbeddedFile, error) {
+	entries, err := apirPayloadFiles.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []*EmbeddedFile
+	for _, entry := range entries {
+		name, isGzip := strings.CutSuffix(entry.Name(), ".gz")
+		if !isGzip {
+			continue
+		}
+		gzipped, err := apirPayloadFiles.ReadFile(path.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		f, err := NewEmbeddedFile(name, mode, gzipped)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, nil
 }

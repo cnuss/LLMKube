@@ -32,6 +32,10 @@ import (
 // Command is the metal-agent subcommand that runs a VM.
 const Command = "vm"
 
+// ImageRefusalFileName is the file in the VM's state directory that holds
+// why it refused its engine image; the VM writes it before it exits.
+const ImageRefusalFileName = "image-refused"
+
 // ReadOnlyShare is a host directory the VM mounts read-only at GuestPath.
 type ReadOnlyShare struct {
 	HostPath  string
@@ -61,6 +65,9 @@ type Options struct {
 	MemoryMiB       int
 	// MetalGPU attaches the Mac's Metal GPU.
 	MetalGPU bool
+	// LibraryDir is where the VM extracts the host API Remoting libraries
+	// for the Metal GPU.
+	LibraryDir string
 	// Env is NAME=VALUE entries applied over the image's environment.
 	Env []string
 	// EngineCommand replaces the image's entrypoint; nil keeps it.
@@ -94,6 +101,8 @@ func ParseOptions(args []string, output io.Writer) (*Options, error) {
 	fs.IntVar(&opts.CPUs, "cpus", 4, "guest CPUs")
 	fs.IntVar(&opts.MemoryMiB, "memory-mib", 4096, "guest memory in MiB")
 	fs.BoolVar(&opts.MetalGPU, "metal-gpu", false, "attach the Mac's Metal GPU as a virtio-gpu device")
+	fs.StringVar(&opts.LibraryDir, "library-dir", "",
+		"directory the host API Remoting libraries are extracted to (required with --metal-gpu)")
 	fs.Var(&env, "env", "NAME=VALUE applied over the image's environment (repeatable)")
 	fs.Var(&command, "command", "engine command word replacing the image's entrypoint (repeatable)")
 	fs.StringVar(&opts.Hostname, "hostname", "", "guest hostname")
@@ -126,6 +135,9 @@ func (o *Options) validate() error {
 	if len(missing) > 0 {
 		sort.Strings(missing)
 		return fmt.Errorf("missing %s", strings.Join(missing, ", "))
+	}
+	if o.MetalGPU && o.LibraryDir == "" {
+		return errors.New("--metal-gpu needs --library-dir")
 	}
 	if _, _, err := net.SplitHostPort(o.ListenAddress); err != nil {
 		return fmt.Errorf("--listen %q: %w", o.ListenAddress, err)

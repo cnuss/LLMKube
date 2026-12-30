@@ -8,13 +8,27 @@
 #       (CONFIG_DRM_VIRTIO_GPU). It builds in a linux/arm64 Debian container,
 #       natively on Apple silicon or an arm64 Linux runner.
 #   hack/build-llmkube-vm-guest.sh image <OCI layout dir> [<image reference>]
-#       The default llamacpp image (enginecontainer.LlamaCppVMImage unless a
+#       The mtlv llamacpp image (enginecontainer.LlamaCppMtlvImage unless a
 #       reference is given): llama.cpp at LLAMA_CPP_BASE_COMMIT with
 #       llama.cpp-mtlv.patch and the mtlv library, as a linux/arm64 OCI layout
 #       llmkube-metal-agent vm --oci-layout loads.
+#   hack/build-llmkube-vm-guest.sh apir-host <output dir>
+#       The host half of llama.cpp's API Remoting for upstream llama.cpp
+#       images: libggml-base, libggml-metal and libggml-virtgpu-backend,
+#       darwin/arm64 dylibs at enginecontainer.LlamaCppRevision, which the
+#       Metal GPU device loads. Runs on macOS with cmake and Xcode's command
+#       line tools.
+#   hack/build-llmkube-vm-guest.sh apir-guest <output dir>
+#       The guest half: libggml-virtgpu.so at the same revision, built with
+#       GGML_BACKEND_DL as upstream's images are, and the libdrm.so.2 it needs,
+#       in a linux/arm64 Ubuntu 24.04 container (the images' base).
 #
-# Needs docker with buildx (image) and network access to GitHub, kernel.org
-# and Docker Hub.
+#   hack/build-llmkube-vm-guest.sh apir-build-record
+#       Prints the llama-cpp-build.json both halves write, the build they come
+#       from; make vm-payload refuses halves whose records differ from it.
+#
+# Needs docker with buildx (image, apir-guest) and network access to GitHub,
+# kernel.org and Docker Hub.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,8 +36,92 @@ guest="$repo_root/pkg/vm/guest"
 containerization_version=0.54.0
 
 usage() {
-  echo "usage: $0 kernel <output file> | image <OCI layout dir> [<image reference>]" >&2
+  echo "usage: $0 kernel <output file> | image <OCI layout dir> [<image reference>] |" \
+    "apir-host <output dir> | apir-guest <output dir> | apir-build-record" >&2
   exit 2
+}
+
+# go_constant prints a string constant of pkg/enginecontainer.
+go_constant() {
+  local value
+  value="$(sed -n "s/^const $1 = \"\(.*\)\"$/\1/p" "$repo_root/pkg/enginecontainer/llamacpp_build.go")"
+  [[ -n "$value" ]] || { echo "could not read $1 from pkg/enginecontainer/llamacpp_build.go" >&2; exit 1; }
+  echo "$value"
+}
+
+# fetch_llama_cpp checks llama.cpp out at revision into dir.
+fetch_llama_cpp() {
+  local dir="$1" revision="$2"
+  git init -q "$dir"
+  git -C "$dir" remote add origin https://github.com/ggml-org/llama.cpp
+  git -C "$dir" fetch -q --depth 1 origin "$revision"
+  git -C "$dir" checkout -q FETCH_HEAD
+}
+
+# print_build_record prints llama-cpp-build.json.
+print_build_record() {
+  printf '{"version":"%s","revision":"%s"}\n' "$(go_constant LlamaCppBuild)" "$(go_constant LlamaCppRevision)"
+}
+
+# write_build_record writes llama-cpp-build.json into dir.
+write_build_record() {
+  print_build_record > "$1/llama-cpp-build.json"
+}
+
+# Flags both API Remoting halves share: only ggml, no llama.cpp tools.
+apir_cmake_flags=(
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF -DGGML_VIRTGPU=ON
+  -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF
+  -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
+)
+
+build_apir_host() {
+  local output="$1"
+  [[ "$(uname -s)/$(uname -m)" == Darwin/arm64 ]] || { echo "apir-host builds on Apple silicon macOS" >&2; exit 1; }
+  local work
+  work="$(mktemp -d "${TMPDIR:-/tmp}/llmkube-vm-apir-host.XXXXXX")"
+  trap 'rm -rf "$work"' RETURN
+  fetch_llama_cpp "$work/llama.cpp" "$(go_constant LlamaCppRevision)"
+  # libggml-metal and libggml-virtgpu-backend find libggml-base beside
+  # them; GGML_VIRTGPU_BACKEND=ONLY skips the guest half, which needs libdrm.
+  cmake -S "$work/llama.cpp" -B "$work/build" "${apir_cmake_flags[@]}" \
+    -DGGML_METAL=ON -DGGML_BLAS=OFF -DGGML_VIRTGPU_BACKEND=ONLY \
+    -DCMAKE_INSTALL_RPATH=@loader_path -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 >/dev/null
+  cmake --build "$work/build" --parallel "$(sysctl -n hw.ncpu)" --target ggml-metal ggml-virtgpu-backend >/dev/null
+  rm -rf "$output"
+  mkdir -p "$output"
+  for library in libggml-base.0.dylib libggml-metal.0.dylib libggml-virtgpu-backend.0.dylib; do
+    cp -L "$work/build/bin/$library" "$output/$library"
+  done
+  write_build_record "$output"
+  echo "built the API Remoting host libraries into $output"
+}
+
+build_apir_guest() {
+  local output="$1"
+  local work out_dir
+  work="$(mktemp -d "${TMPDIR:-/tmp}/llmkube-vm-apir-guest.XXXXXX")"
+  trap 'rm -rf "$work"' RETURN
+  fetch_llama_cpp "$work/llama.cpp" "$(go_constant LlamaCppRevision)"
+  rm -rf "$output"
+  mkdir -p "$output"
+  out_dir="$(cd "$output" && pwd)"
+  # $ORIGIN, so libggml-virtgpu.so finds the libdrm beside it in any image;
+  # libggml-base is the image's own, already loaded by llama-server.
+  docker run --rm --platform linux/arm64 -v "$work/llama.cpp:/src:ro" -v "$out_dir:/out" \
+    docker.io/library/ubuntu:24.04 bash -euo pipefail -c "
+      apt-get update >/dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        cmake make g++ pkg-config libdrm-dev ca-certificates >/dev/null
+      cp -R /src /tmp/llama.cpp
+      cmake -S /tmp/llama.cpp -B /tmp/build ${apir_cmake_flags[*]} \
+        -DGGML_BACKEND_DL=ON -DGGML_CPU=OFF '-DCMAKE_INSTALL_RPATH=\$ORIGIN' >/dev/null
+      cmake --build /tmp/build --parallel \$(nproc) --target ggml-virtgpu >/dev/null
+      cp /tmp/build/bin/libggml-virtgpu.so /out/
+      cp -L /usr/lib/aarch64-linux-gnu/libdrm.so.2 /out/libdrm.so.2
+    "
+  write_build_record "$output"
+  echo "built the API Remoting guest backend into $output"
 }
 
 build_kernel() {
@@ -48,9 +146,9 @@ build_kernel() {
 build_image() {
   local layout="$1" reference="${2:-}"
   if [[ -z "$reference" ]]; then
-    reference="$(sed -n 's/^const LlamaCppVMImage = "\(.*\)"$/\1/p' "$repo_root/pkg/enginecontainer/container.go")"
+    reference="$(sed -n 's/^const LlamaCppMtlvImage = "\(.*\)"$/\1/p' "$repo_root/pkg/enginecontainer/container.go")"
   fi
-  [[ -n "$reference" ]] || { echo "could not read LlamaCppVMImage from pkg/enginecontainer/container.go" >&2; exit 1; }
+  [[ -n "$reference" ]] || { echo "could not read LlamaCppMtlvImage from pkg/enginecontainer/container.go" >&2; exit 1; }
   local context
   context="$(mktemp -d "${TMPDIR:-/tmp}/llmkube-vm-image.XXXXXX")"
   trap 'rm -rf "$context"' RETURN
@@ -72,5 +170,8 @@ build_image() {
 case "${1:-}" in
   kernel) [[ $# -eq 2 ]] || usage; build_kernel "$2" ;;
   image) [[ $# -eq 2 || $# -eq 3 ]] || usage; build_image "$2" "${3:-}" ;;
+  apir-host) [[ $# -eq 2 ]] || usage; build_apir_host "$2" ;;
+  apir-guest) [[ $# -eq 2 ]] || usage; build_apir_guest "$2" ;;
+  apir-build-record) [[ $# -eq 1 ]] || usage; print_build_record ;;
   *) usage ;;
 esac

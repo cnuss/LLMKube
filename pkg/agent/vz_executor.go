@@ -206,7 +206,13 @@ func (a *MetalAgent) buildVMExecutor() {
 	a.vmExecutor = vmExec
 	a.vmKernelDir = kernelDir
 	a.vmKernel = kernel
-	a.logger.Infow("experimental vz executor available", "kernel", kernel.SHA256)
+	fields := []any{"kernel", kernel.SHA256}
+	if a.apirPayload != nil {
+		if payload, err := a.apirPayload(); err == nil {
+			fields = append(fields, "llamaCppAPIRBuild", payload.Build.Version)
+		}
+	}
+	a.logger.Infow("experimental vz executor available", fields...)
 }
 
 // agentExecutable is this process's executable with symlinks resolved, so a
@@ -219,13 +225,23 @@ func agentExecutable() (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 
-// removeStaleVMKernels deletes guest kernels an earlier agent version
-// extracted.
+// removeStaleVMKernels deletes guest kernels and API Remoting host libraries
+// an earlier agent version extracted.
 func (a *MetalAgent) removeStaleVMKernels() {
 	if a.vmKernel == nil {
 		return
 	}
 	for _, err := range vm.RemoveStaleKernels(a.vmKernelDir, a.vmKernel) {
 		a.logger.Warnw("failed to remove a stale VM guest kernel", "error", err)
+	}
+	if a.apirPayload == nil {
+		return
+	}
+	payload, err := a.apirPayload()
+	if err != nil {
+		return
+	}
+	for _, err := range vm.RemoveStaleAPIRHostLibraries(a.vmKernelDir, payload) {
+		a.logger.Warnw("failed to remove stale API Remoting host libraries", "error", err)
 	}
 }

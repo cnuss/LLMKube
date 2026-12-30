@@ -446,30 +446,59 @@ build-metal-agent: fmt vet ## Build Metal agent for macOS (requires macOS).
 		-o bin/llmkube-metal-agent ./cmd/metal-agent
 
 # LLMKUBE_VM_PAYLOAD is where the darwin/arm64 agent's llmkube_vm_embed build
-# embeds the VM guest kernel and init from (pkg/vm/payload_embed.go).
-# Generated, never committed.
+# embeds the VM guest kernel and init and the API Remoting libraries from
+# (pkg/vm/payload_embed.go). Generated, never committed.
 LLMKUBE_VM_PAYLOAD ?= pkg/vm/payload
 # LLMKUBE_VM_KERNEL is the guest kernel make vm-payload embeds.
 LLMKUBE_VM_KERNEL ?= bin/llmkube-vm-kernel
+# LLMKUBE_VM_APIR_HOST and LLMKUBE_VM_APIR_GUEST are the two halves of
+# llama.cpp's API Remoting make vm-payload embeds: the host libraries the
+# Metal GPU device loads and the guest backend upstream llama.cpp images get.
+LLMKUBE_VM_APIR_HOST ?= bin/llmkube-vm-apir-host
+LLMKUBE_VM_APIR_GUEST ?= bin/llmkube-vm-apir-guest
 
 .PHONY: build-llmkube-vm-kernel
 build-llmkube-vm-kernel: ## Build the VM guest kernel into $(LLMKUBE_VM_KERNEL) (requires Docker; the build runs in a linux/arm64 container).
 	hack/build-llmkube-vm-guest.sh kernel $(LLMKUBE_VM_KERNEL)
 
+.PHONY: build-llmkube-vm-apir-host
+build-llmkube-vm-apir-host: ## Build the API Remoting host libraries (libggml-metal, libggml-virtgpu-backend) into $(LLMKUBE_VM_APIR_HOST) (requires macOS on Apple silicon and cmake).
+	hack/build-llmkube-vm-guest.sh apir-host $(LLMKUBE_VM_APIR_HOST)
+
+.PHONY: build-llmkube-vm-apir-guest
+build-llmkube-vm-apir-guest: ## Build the API Remoting guest backend (libggml-virtgpu.so) into $(LLMKUBE_VM_APIR_GUEST) (requires Docker; the build runs in a linux/arm64 container).
+	hack/build-llmkube-vm-guest.sh apir-guest $(LLMKUBE_VM_APIR_GUEST)
+
 .PHONY: build-llmkube-vm-image
-build-llmkube-vm-image: ## Build the default spec.executor vz llama.cpp image as an OCI layout in bin/llmkube-llama-mtlv-oci (requires Docker buildx).
+build-llmkube-vm-image: ## Build the mtlv llama.cpp image for spec.executor vz as an OCI layout in bin/llmkube-llama-mtlv-oci (requires Docker buildx).
 	hack/build-llmkube-vm-guest.sh image bin/llmkube-llama-mtlv-oci
 
+# LLMKUBE_VM_APIR_HOST_LIBRARIES and LLMKUBE_VM_APIR_GUEST_FILES are the
+# files of each API Remoting half.
+LLMKUBE_VM_APIR_HOST_LIBRARIES := libggml-base.0.dylib libggml-metal.0.dylib libggml-virtgpu-backend.0.dylib
+LLMKUBE_VM_APIR_GUEST_FILES := libggml-virtgpu.so libdrm.so.2
+
 .PHONY: vm-payload
-vm-payload: ## Stage the VM guest init and $(LLMKUBE_VM_KERNEL) in $(LLMKUBE_VM_PAYLOAD) for the llmkube_vm_embed build.
+vm-payload: ## Stage the VM guest init, $(LLMKUBE_VM_KERNEL) and the API Remoting halves in $(LLMKUBE_VM_PAYLOAD) for the llmkube_vm_embed build.
 	@test -f $(LLMKUBE_VM_KERNEL) || { echo "$(LLMKUBE_VM_KERNEL) not found: run make build-llmkube-vm-kernel" >&2; exit 1; }
+	@test -f $(LLMKUBE_VM_APIR_HOST)/llama-cpp-build.json || { echo "$(LLMKUBE_VM_APIR_HOST) not found: run make build-llmkube-vm-apir-host" >&2; exit 1; }
+	@test -f $(LLMKUBE_VM_APIR_GUEST)/llama-cpp-build.json || { echo "$(LLMKUBE_VM_APIR_GUEST) not found: run make build-llmkube-vm-apir-guest" >&2; exit 1; }
+	@for half in $(LLMKUBE_VM_APIR_HOST) $(LLMKUBE_VM_APIR_GUEST); do \
+		hack/build-llmkube-vm-guest.sh apir-build-record | cmp -s - $$half/llama-cpp-build.json || \
+			{ echo "$$half is not from enginecontainer.LlamaCppRevision's build: rebuild it" >&2; exit 1; }; \
+	done
 	mkdir -p bin $(LLMKUBE_VM_PAYLOAD)
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/llmkube-vm-init ./pkg/vm/guestinit
 	gzip -9 -n -c bin/llmkube-vm-init > $(LLMKUBE_VM_PAYLOAD)/llmkube-vm-init.gz
 	gzip -9 -n -c $(LLMKUBE_VM_KERNEL) > $(LLMKUBE_VM_PAYLOAD)/llmkube-vm-kernel.gz
+	rm -rf $(LLMKUBE_VM_PAYLOAD)/apir
+	mkdir -p $(LLMKUBE_VM_PAYLOAD)/apir/host $(LLMKUBE_VM_PAYLOAD)/apir/guest
+	cp $(LLMKUBE_VM_APIR_HOST)/llama-cpp-build.json $(LLMKUBE_VM_PAYLOAD)/apir/llama-cpp-build.json
+	for f in $(LLMKUBE_VM_APIR_HOST_LIBRARIES); do gzip -9 -n -c $(LLMKUBE_VM_APIR_HOST)/$$f > $(LLMKUBE_VM_PAYLOAD)/apir/host/$$f.gz; done
+	for f in $(LLMKUBE_VM_APIR_GUEST_FILES); do gzip -9 -n -c $(LLMKUBE_VM_APIR_GUEST)/$$f > $(LLMKUBE_VM_PAYLOAD)/apir/guest/$$f.gz; done
 
 .PHONY: build-metal-agent-vm
-build-metal-agent-vm: vm-payload ## Build the darwin/arm64 Metal agent with the VM guest embedded, ad-hoc signed with the virtualization entitlement (requires macOS).
+build-metal-agent-vm: vm-payload ## Build the darwin/arm64 Metal agent with the VM guest embedded, ad-hoc signed with pkg/vm/vz.entitlements (requires macOS).
 	@echo "Building Metal agent with the VM guest ($(METAL_AGENT_VERSION))..."
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
 		go build -tags llmkube_vm_embed \

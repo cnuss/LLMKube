@@ -24,12 +24,17 @@ import (
 )
 
 // LlamaCppVMImage is the default image of a llamacpp service with
-// spec.executor: vz: llama-server with llama.cpp's Metal backend over
+// spec.executor: vz: upstream's server image, the controller's own default.
+// The metal-agent gives it the Metal GPU through llama.cpp's API Remoting,
+// whose guest backend it adds to the VM at the image's own build.
+const LlamaCppVMImage = LlamaCppImage
+
+// LlamaCppMtlvImage is llama-server with llama.cpp's Metal backend over
 // metal-virtio's Linux Metal (mtlv) library, built by make
-// build-llmkube-vm-image from pkg/vm/guest. Upstream's llama.cpp images have
-// no Linux Metal path. The tag is the llama.cpp commit the mtlv patch applies
-// to (pkg/vm/guest/LLAMA_CPP_BASE_COMMIT).
-const LlamaCppVMImage = "ghcr.io/defilantech/llmkube-llama-mtlv:b1b770d"
+// build-llmkube-vm-image from pkg/vm/guest: an image that brings its own GPU
+// backend, run with spec.image. The tag is the llama.cpp commit the mtlv
+// patch applies to (pkg/vm/guest/LLAMA_CPP_BASE_COMMIT).
+const LlamaCppMtlvImage = "ghcr.io/defilantech/llmkube-llama-mtlv:b1b770d"
 
 // VMGuestSocketPath is the unix socket the engine listens on inside the VM. It
 // is in the VM's writable layer, which every run creates empty.

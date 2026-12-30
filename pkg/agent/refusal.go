@@ -145,6 +145,10 @@ func (a *MetalAgent) handleStartProcessError(
 	if errors.As(startErr, &noSpaceErr) {
 		return a.refuseStart(ctx, isvc, EventReasonModelDownloadNoSpace, noSpaceErr.Error())
 	}
+	var imageErr *VMImageRefusedError
+	if errors.As(startErr, &imageErr) {
+		return a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, imageErr.Error())
+	}
 	var slotErr *ModelCacheEntryNotRegularError
 	if errors.As(startErr, &slotErr) {
 		return a.refuseStart(ctx, isvc, EventReasonModelSourceNotAllowed, slotErr.Error())
