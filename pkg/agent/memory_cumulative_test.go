@@ -68,10 +68,14 @@ func newCumulativeAgent(
 	return NewMetalAgent(cfg), rec
 }
 
+// cumulativeISVC is a service of "test-model" with no prompt cache, so its
+// charge is its model's estimate alone.
 func cumulativeISVC(name string) *inferencev1alpha1.InferenceService {
 	return &inferencev1alpha1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       inferencev1alpha1.InferenceServiceSpec{ModelRef: "test-model"},
+		Spec: inferencev1alpha1.InferenceServiceSpec{
+			ModelRef: "test-model", ExtraArgs: []string{"--cache-ram", "0"},
+		},
 	}
 }
 

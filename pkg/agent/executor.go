@@ -193,6 +193,11 @@ type ExecutorConfig struct {
 	// did not size the start.
 	AdmittedMemoryBytes uint64
 
+	// PromptMemory is the --ctx-checkpoints and --cache-ram a native
+	// llama-server chat engine is given, as admission charged them
+	// (nativePromptMemoryLimits); nil passes neither.
+	PromptMemory *promptMemoryLimits
+
 	// metalRuntimeEngine is what the MetalRuntime executor records about the
 	// engine it is starting, for the provisional record.
 	metalRuntimeEngine *metalRuntimeEngine
@@ -1679,6 +1684,9 @@ func buildLlamaServerArgs(modelPath string, port int, config ExecutorConfig) []s
 
 	args = appendModeArgs(args, config.Mode, config.ExtraArgs,
 		gguf.EmbeddingPoolingDefault(config.ModelPoolingType, config.ModelArchitecture, config.MetadataOverrides))
+	if config.PromptMemory != nil {
+		args = config.PromptMemory.appendArgs(args)
+	}
 	args = appendLlamaCppLoraArgs(args, config.LoraAdapters, config.ExtraArgs)
 
 	// ExtraArgs comes last so user-provided overrides actually override.

@@ -601,7 +601,8 @@ func (a *MetalAgent) restartFailedLiveness(ctx context.Context, key string, proc
 
 // estimateServiceMemory is the estimate memory admission charges isvc: for a
 // MetalRuntime service its spec.resources.memory, else its MetalRuntime's
-// spec.memory; estimateModelMemory for every other runtime.
+// spec.memory; estimateModelMemory for every other runtime, with a native
+// llama-server chat engine's prompt memory (withNativePromptMemory).
 func (a *MetalAgent) estimateServiceMemory(
 	ctx context.Context,
 	isvc *inferencev1alpha1.InferenceService,
@@ -610,8 +611,12 @@ func (a *MetalAgent) estimateServiceMemory(
 	cacheTypeK, cacheTypeV string,
 ) (MemoryEstimate, error) {
 	if !a.isMetalRuntimeService(isvc) {
-		return a.estimateModelMemory(ctx, model, contextSize, cacheTypeK, cacheTypeV,
+		estimate, err := a.estimateModelMemory(ctx, model, contextSize, cacheTypeK, cacheTypeV,
 			derefInt32(isvc.Spec.ParallelSlots))
+		if err != nil {
+			return estimate, err
+		}
+		return a.withNativePromptMemory(estimate, isvc), nil
 	}
 	if r := isvc.Spec.Resources; r != nil && r.Memory != "" {
 		quantity, err := resource.ParseQuantity(r.Memory)

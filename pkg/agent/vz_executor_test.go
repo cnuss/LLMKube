@@ -57,9 +57,10 @@ func TestBuildVMEngineSpec_Defaults(t *testing.T) {
 	args, _ := spec.Args("/models/m.gguf", "", attentionShape{})
 	want := []string{"--model", "/models/m.gguf", "--host", enginecontainer.VMGuestSocketPath,
 		"--alias", refusalModelName, "--n-gpu-layers", "99", "--metrics", "--load-mode", vmLoadMode,
-		"--cache-ram", "0"}
+		"--ctx-checkpoints", "0", "--cache-ram", "0"}
 	if !slices.Equal(args, want) {
-		t.Errorf("args = %v, want %v (no prompt cache for a model whose header gave no shape)", args, want)
+		t.Errorf("args = %v, want %v (no prompt cache or checkpoints for a model whose header gave no shape)",
+			args, want)
 	}
 }
 
@@ -113,9 +114,8 @@ func TestBuildVMEngineSpec_SizesPromptMemoryToTheGuest(t *testing.T) {
 	dense := vmHybridShape
 	dense.RecurrentStatePerSeq = 0
 	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, vmISVC(), dense)
-	if cacheRAM != "1248" || ctxCheckpoints != "" {
-		t.Errorf("dense model: --cache-ram %q --ctx-checkpoints %q, want 1248 and no --ctx-checkpoints",
-			cacheRAM, ctxCheckpoints)
+	if cacheRAM != "1248" || ctxCheckpoints != "0" {
+		t.Errorf("dense model: --cache-ram %q --ctx-checkpoints %q, want 1248 and 0", cacheRAM, ctxCheckpoints)
 	}
 
 	twoSlots := vmISVC()
@@ -131,6 +131,57 @@ func TestBuildVMEngineSpec_SizesPromptMemoryToTheGuest(t *testing.T) {
 		LayerCount: 32, EmbeddingSize: 4096, TokenEmbeddingBytes: 2 << 30, RecurrentStatePerSeq: 50 << 20})
 	if cacheRAM != "0" || ctxCheckpoints != "0" {
 		t.Errorf("no room: --cache-ram %q --ctx-checkpoints %q, want 0 and 0", cacheRAM, ctxCheckpoints)
+	}
+}
+
+// vmSlidingWindowShape is a 48-block sliding-window model with a 1024-token
+// window and 8 KV heads of 256-wide keys and values: a checkpoint holds
+// 48 layers x 1024 cells x 8 heads x (256 + 256) x 2 bytes = 384 MiB at f16.
+var vmSlidingWindowShape = attentionShape{
+	LayerCount: 48, EmbeddingSize: 3840, HeadCount: 16, HeadCountKV: 8, KeyLength: 256, ValueLength: 256,
+	TokenEmbeddingBytes: 800 << 20, SlidingWindow: 1024,
+}
+
+// TestBuildVMEngineSpec_SizesSlidingWindowCheckpoints: a sliding-window
+// model's checkpoints hold its SWA cache, so they are sized like a hybrid's
+// recurrent state. Of the 1248 MiB, half is 624 MiB: no 384 MiB checkpoint
+// fits for each of 4 slots, one fits a single slot, and a q8_0 cache halves
+// the checkpoint to 204 MiB, which fits 3.
+func TestBuildVMEngineSpec_SizesSlidingWindowCheckpoints(t *testing.T) {
+	cacheRAM, ctxCheckpoints := vmPromptMemoryArgs(t, vmISVC(), vmSlidingWindowShape)
+	if cacheRAM != "1248" || ctxCheckpoints != "0" {
+		t.Errorf("4 slots: --cache-ram %q --ctx-checkpoints %q, want 1248 and 0", cacheRAM, ctxCheckpoints)
+	}
+
+	oneSlot := vmISVC()
+	oneSlot.Spec.ParallelSlots = ptr.To[int32](1)
+	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, oneSlot, vmSlidingWindowShape)
+	if cacheRAM != "864" || ctxCheckpoints != "1" {
+		t.Errorf("1 slot: --cache-ram %q --ctx-checkpoints %q, want 864 and 1", cacheRAM, ctxCheckpoints)
+	}
+
+	quantized := vmISVC()
+	quantized.Spec.ParallelSlots = ptr.To[int32](1)
+	quantized.Spec.ExtraArgs = []string{"--cache-type-k", "q8_0", "--cache-type-v", "q8_0"}
+	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, quantized, vmSlidingWindowShape)
+	if cacheRAM != "636" || ctxCheckpoints != "3" {
+		t.Errorf("q8_0, 1 slot: --cache-ram %q --ctx-checkpoints %q, want 636 and 3", cacheRAM, ctxCheckpoints)
+	}
+}
+
+// TestShapeFromParsed_SlidingWindow: the header's sliding_window is the SWA
+// width a checkpoint is sized for.
+func TestShapeFromParsed_SlidingWindow(t *testing.T) {
+	header := map[string]uint32{"attention.sliding_window": 1024}
+	for key, value := range qwen3_32BShape {
+		header[key] = value
+	}
+	parsed, err := gguf.Parse(bytes.NewReader(buildTestGGUF("gemma3", header)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := shapeFromParsed(parsed).SlidingWindow; got != 1024 {
+		t.Errorf("SlidingWindow = %d, want 1024", got)
 	}
 }
 
@@ -608,13 +659,18 @@ func TestVZExecutorChargesGuestMemory(t *testing.T) {
 	}
 	vmService := vmISVC()
 	vmService.Spec.Resources = &inferencev1alpha1.InferenceResourceRequirements{Memory: "3Gi"}
+	// The native engine's prompt memory, a quarter of the 4 GiB model, is in
+	// the VM's guest instead.
+	const nativePromptMemory = uint64(1 << 30)
 	nativeAdmitted, nativeEstimate := charge(refusalISVC("svc"))
 	vmAdmitted, vmEstimate := charge(vmService)
-	if nativeAdmitted == 0 || vmAdmitted != nativeAdmitted+guest {
-		t.Errorf("admitted: native %d, VM %d; want the VM to add %d", nativeAdmitted, vmAdmitted, guest)
+	if nativeAdmitted == 0 || vmAdmitted != nativeAdmitted-nativePromptMemory+guest {
+		t.Errorf("admitted: native %d, VM %d; want the VM to add %d for the native prompt memory's %d",
+			nativeAdmitted, vmAdmitted, guest, nativePromptMemory)
 	}
-	if vmEstimate != nativeEstimate+guest {
-		t.Errorf("re-estimate: native %d, VM %d; want the VM to add %d", nativeEstimate, vmEstimate, guest)
+	if vmEstimate != nativeEstimate-nativePromptMemory+guest {
+		t.Errorf("re-estimate: native %d, VM %d; want the VM to add %d for the native prompt memory's %d",
+			nativeEstimate, vmEstimate, guest, nativePromptMemory)
 	}
 }
 
