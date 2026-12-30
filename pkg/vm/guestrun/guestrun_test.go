@@ -23,15 +23,15 @@ import (
 	"testing"
 )
 
-func TestReadControlExit(t *testing.T) {
-	status, err := ReadControlExit(strings.NewReader("noise\n" + ControlExitLine(143)))
+func TestReadControlExitStatus(t *testing.T) {
+	status, err := ReadControl(strings.NewReader("noise\n"+ControlExitLine(143)), nil)
 	if err != nil || status != 143 {
-		t.Errorf("ReadControlExit = %d, %v; want 143", status, err)
+		t.Errorf("ReadControl = %d, %v; want 143", status, err)
 	}
-	if _, err := ReadControlExit(strings.NewReader("")); !errors.Is(err, io.EOF) {
-		t.Errorf("ReadControlExit of a closed connection = %v, want io.EOF", err)
+	if _, err := ReadControl(strings.NewReader(""), nil); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadControl of a closed connection = %v, want io.EOF", err)
 	}
-	if _, err := ReadControlExit(strings.NewReader("exit x\n")); err == nil {
+	if _, err := ReadControl(strings.NewReader("exit x\n"), nil); err == nil {
 		t.Error("a malformed exit line was accepted")
 	}
 }
@@ -52,5 +52,29 @@ func TestMemoryLine(t *testing.T) {
 	meminfo := "MemTotal:        3989504 kB\nMemFree:         3000000 kB\nMemAvailable:    3100000 kB\n"
 	if got := MemoryLine(meminfo); got != "MemTotal: 3989504 kB, MemAvailable: 3100000 kB" {
 		t.Errorf("MemoryLine = %q", got)
+	}
+}
+
+func TestGuestMemoryRoundTrip(t *testing.T) {
+	meminfo := "MemTotal:        3989504 kB\nMemFree:          500000 kB\nMemAvailable:    2770000 kB\n" +
+		"Shmem:            818500 kB\n"
+	status := "Name:\tllama-server\nVmRSS:\t  420000 kB\n"
+	memory, err := ParseGuestMemory(meminfo, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := GuestMemory{TotalBytes: 3989504 << 10, AvailableBytes: 2770000 << 10, ShmemBytes: 818500 << 10,
+		EngineRSSBytes: 420000 << 10}
+	if memory != want {
+		t.Fatalf("ParseGuestMemory = %+v, want %+v", memory, want)
+	}
+	if _, err := ParseGuestMemory("MemFree: 1 kB\n", ""); err == nil {
+		t.Error("a meminfo without MemTotal and MemAvailable was parsed")
+	}
+	var reports []GuestMemory
+	status143, err := ReadControl(strings.NewReader(ControlMemoryLine(want)+"memory bad\n"+ControlMemoryLine(want)+
+		ControlExitLine(143)), func(m GuestMemory) { reports = append(reports, m) })
+	if err != nil || status143 != 143 || len(reports) != 2 || reports[0] != want {
+		t.Errorf("ReadControl = %d, %v with reports %+v; want 143 and two reports of %+v", status143, err, reports, want)
 	}
 }

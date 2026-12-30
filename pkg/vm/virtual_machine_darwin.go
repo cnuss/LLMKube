@@ -169,6 +169,10 @@ func buildVirtualMachineConfiguration(config virtualMachineConfig) (objc.ID, err
 	sendVoidID(configuration, sel("setSocketDevices:"), nsArray(socket))
 	release(socket)
 
+	balloon := newObject("VZVirtioTraditionalMemoryBalloonDeviceConfiguration")
+	sendVoidID(configuration, sel("setMemoryBalloonDevices:"), nsArray(balloon))
+	release(balloon)
+
 	if config.GPU != nil {
 		sendVoidID(configuration, sel("setCustomVirtioDevices:"), nsArray(config.GPU.configuration()))
 	}
@@ -219,6 +223,26 @@ func (v *virtualMachine) forceStop() {
 	})
 	<-done
 	v.markStopped("")
+}
+
+// minimumAllowedMemoryBytes is VZ's floor for a VM's memory, and so for
+// its balloon target.
+func minimumAllowedMemoryBytes() uint64 {
+	return sendUint(class("VZVirtualMachineConfiguration"), sel("minimumAllowedMemorySize"))
+}
+
+// setBalloonTarget asks the guest, through the memory balloon, to keep
+// targetBytes of memory and hand the rest to the host.
+func (v *virtualMachine) setBalloonTarget(targetBytes uint64) {
+	v.queue.async(func() {
+		withAutoreleasePool(func() {
+			balloons := nsArrayItems(sendID(v.instance, sel("memoryBalloonDevices")))
+			if len(balloons) == 0 {
+				return
+			}
+			sendVoidUint(balloons[0], sel("setTargetVirtualMachineMemorySize:"), targetBytes)
+		})
+	})
 }
 
 // connectVsock connects to guest port and returns the connection's socket,

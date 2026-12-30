@@ -153,7 +153,13 @@ func Run(opts *Options) (int, error) {
 		memoryMiB-opts.MemoryMiB, opts.MetalGPU)
 
 	go relayListener(listener, machine)
-	control := &hostControl{machine: machine}
+	memoryReports := &guestMemoryReports{
+		stateDir: opts.StateDir, machine: machine, logf: logf,
+		balloon: newBalloonPolicy(uint64(memoryMiB)<<20, //nolint:gosec // G115: a positive MiB count
+			minimumAllowedMemoryBytes(), time.Now()),
+	}
+	control := &hostControl{machine: machine, onMemory: memoryReports.receive}
+	memoryReports.control = control
 	go control.connect(logf)
 
 	signals := make(chan os.Signal, 2)
@@ -300,10 +306,12 @@ func relayListener(listener net.Listener, machine *virtualMachine) {
 // hostControl is the host end of the guest init's control port.
 type hostControl struct {
 	machine *virtualMachine
-	mu      sync.Mutex
-	conn    *os.File
-	status  int
-	hasExit bool
+	// onMemory receives each of the guest's memory reports.
+	onMemory func(guestrun.GuestMemory)
+	mu       sync.Mutex
+	conn     *os.File
+	status   int
+	hasExit  bool
 }
 
 // connect retries until the guest init listens, then waits for the
@@ -323,7 +331,7 @@ func (c *hostControl) connect(logf func(string, ...any)) {
 		c.mu.Lock()
 		c.conn = conn
 		c.mu.Unlock()
-		status, err := guestrun.ReadControlExit(conn)
+		status, err := guestrun.ReadControl(conn, c.onMemory)
 		if err != nil {
 			logf("control connection closed: %v", err)
 			return
@@ -332,6 +340,42 @@ func (c *hostControl) connect(logf func(string, ...any)) {
 		c.status, c.hasExit = status, true
 		c.mu.Unlock()
 		return
+	}
+}
+
+// guestMemoryReports handles the guest's memory reports: it records each
+// for the agent and steers the memory balloon.
+type guestMemoryReports struct {
+	stateDir string
+	machine  *virtualMachine
+	control  *hostControl
+	balloon  *balloonPolicy
+	logf     func(string, ...any)
+}
+
+func (g *guestMemoryReports) receive(memory guestrun.GuestMemory) {
+	now := time.Now()
+	if err := WriteGuestMemoryRecord(g.stateDir, GuestMemoryRecord{GuestMemory: memory, ReportedAt: now}); err != nil {
+		g.logf("record the guest's memory: %v", err)
+	}
+	target, changed, shrink := g.balloon.next(memory, now)
+	if !changed {
+		return
+	}
+	if shrink {
+		g.control.requestCompactMemory()
+	}
+	g.machine.setBalloonTarget(target)
+	g.logf("balloon target %dMiB (guest %dMiB, %dMiB available)", target>>20, memory.TotalBytes>>20,
+		memory.AvailableBytes>>20)
+}
+
+// requestCompactMemory asks the guest init to compact the guest's memory.
+func (c *hostControl) requestCompactMemory() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil {
+		_, _ = io.WriteString(c.conn, guestrun.ControlCompactMemory+"\n")
 	}
 }
 

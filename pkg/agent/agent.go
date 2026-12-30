@@ -406,7 +406,13 @@ type MetalAgent struct {
 	vmKernelDir string
 	// vmImageStore is the VM executor's image store, which records what each
 	// image reference last resolved to; "" without a VM executor.
-	vmImageStore   string
+	vmImageStore string
+	// vmStateDir is the VM executor's state directory, where each VM records
+	// its guest's memory; "" without a VM executor.
+	vmStateDir string
+	// vmGuestMemory is the guest memory monitor's state per VM engine; only
+	// its goroutine touches it.
+	vmGuestMemory  map[string]*vmGuestMemoryState
 	vmKernel       *vm.EmbeddedFile
 	registry       *ServiceRegistry
 	processes      map[string]*ManagedProcess // namespacedName -> process
@@ -798,6 +804,7 @@ func NewMetalAgent(config MetalAgentConfig) *MetalAgent {
 		hailoDaemon:         probeHailoDaemon,
 		executors:           make(map[string]ProcessExecutor),
 		processes:           make(map[string]*ManagedProcess),
+		vmGuestMemory:       make(map[string]*vmGuestMemoryState),
 		logger:              logger.With("component", "metal-agent"),
 		memoryProvider:      provider,
 		roots:               roots,
@@ -1142,6 +1149,9 @@ func (a *MetalAgent) Start(ctx context.Context) error {
 			}
 		}
 		go watchdog.Run(ctx)
+	}
+	if a.vmStateDir != "" {
+		go a.runVMGuestMemoryMonitor(ctx)
 	}
 
 	// Start the watcher. It retries failed lists itself until ctx ends (the

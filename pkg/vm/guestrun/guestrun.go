@@ -25,6 +25,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -105,9 +106,63 @@ func KernelLogLacksGPUHostVisibleMemory(kernelLog string) bool {
 const (
 	// ControlStop asks the init to stop the engine (host to guest).
 	ControlStop = "stop"
+	// ControlCompactMemory asks the init to compact the guest's memory
+	// before the host takes memory back through the balloon (host to
+	// guest).
+	ControlCompactMemory = "compact"
 	// controlExitPrefix precedes the engine's exit status (guest to host).
 	controlExitPrefix = "exit "
+	// controlMemoryPrefix precedes a GuestMemory report (guest to host).
+	controlMemoryPrefix = "memory "
 )
+
+// MemoryReportInterval is how often the init reports the guest's memory.
+const MemoryReportInterval = 5 * time.Second
+
+// GuestMemory is the guest's memory as its kernel reports it.
+type GuestMemory struct {
+	// TotalBytes is MemTotal: the guest's memory less what the balloon holds.
+	TotalBytes uint64 `json:"totalBytes"`
+	// AvailableBytes is MemAvailable.
+	AvailableBytes uint64 `json:"availableBytes"`
+	// ShmemBytes is Shmem: tmpfs, the root filesystem included.
+	ShmemBytes uint64 `json:"shmemBytes"`
+	// EngineRSSBytes is the engine process's VmRSS.
+	EngineRSSBytes uint64 `json:"engineRSSBytes"`
+}
+
+// ParseGuestMemory reads a GuestMemory from /proc/meminfo and the engine's
+// /proc/<pid>/status.
+func ParseGuestMemory(meminfo, engineStatus string) (GuestMemory, error) {
+	fields := map[string]uint64{}
+	for _, text := range []string{meminfo, engineStatus} {
+		for _, line := range strings.Split(text, "\n") {
+			name, rest, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			value := strings.Fields(rest)
+			if len(value) != 2 || value[1] != "kB" {
+				continue
+			}
+			kib, err := strconv.ParseUint(value[0], 10, 64)
+			if err != nil {
+				continue
+			}
+			fields[name] = kib << 10
+		}
+	}
+	if _, ok := fields["MemTotal"]; !ok {
+		return GuestMemory{}, fmt.Errorf("no MemTotal in /proc/meminfo")
+	}
+	if _, ok := fields["MemAvailable"]; !ok {
+		return GuestMemory{}, fmt.Errorf("no MemAvailable in /proc/meminfo")
+	}
+	return GuestMemory{
+		TotalBytes: fields["MemTotal"], AvailableBytes: fields["MemAvailable"], ShmemBytes: fields["Shmem"],
+		EngineRSSBytes: fields["VmRSS"],
+	}, nil
+}
 
 // ControlExitLine is the line the init writes when the engine exits with
 // status.
@@ -115,11 +170,27 @@ func ControlExitLine(status int) string {
 	return controlExitPrefix + strconv.Itoa(status) + "\n"
 }
 
-// ReadControlExit reads lines from r until the engine's exit status.
-func ReadControlExit(r io.Reader) (int, error) {
+// ControlMemoryLine is the line the init writes to report memory.
+func ControlMemoryLine(memory GuestMemory) string {
+	return fmt.Sprintf("%s%d %d %d %d\n", controlMemoryPrefix, memory.TotalBytes, memory.AvailableBytes,
+		memory.ShmemBytes, memory.EngineRSSBytes)
+}
+
+// ReadControl reads the init's lines from r, handing each memory report to
+// onMemory, until the engine's exit status. A malformed memory line is
+// skipped.
+func ReadControl(r io.Reader, onMemory func(GuestMemory)) (int, error) {
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if values, ok := strings.CutPrefix(line, controlMemoryPrefix); ok {
+			var memory GuestMemory
+			if _, err := fmt.Sscanf(values, "%d %d %d %d", &memory.TotalBytes, &memory.AvailableBytes,
+				&memory.ShmemBytes, &memory.EngineRSSBytes); err == nil && onMemory != nil {
+				onMemory(memory)
+			}
+			continue
+		}
 		if !strings.HasPrefix(line, controlExitPrefix) {
 			continue
 		}

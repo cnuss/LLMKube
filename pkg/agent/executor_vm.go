@@ -251,7 +251,7 @@ func (e *VMExecutor) imageStore() string {
 
 // serviceStateDir is one service's own VM directory.
 func (e *VMExecutor) serviceStateDir(config ExecutorConfig) string {
-	return filepath.Join(e.vmStateDir, "services", config.Namespace, config.Name)
+	return vmServiceStateDir(e.vmStateDir, config.Namespace, config.Name)
 }
 
 // commandLine is the vm subcommand's command line for one service. modelDir
