@@ -159,6 +159,13 @@ var (
 		},
 	)
 
+	memoryPreemptionsTotal = prometheus.NewCounter(
+		prometheus.CounterOpts{
+			Name: "llmkube_metal_agent_memory_preemptions_total",
+			Help: "Total number of engines stopped so that a higher-priority start fits the memory budget.",
+		},
+	)
+
 	engineRecordErrorsTotal = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Name: "llmkube_metal_agent_engine_record_errors_total",
@@ -182,8 +189,8 @@ var (
 				"processes hold under 50% of system memory), 'floor' (would have left " +
 				"zero managed processes), 'all_protected' (every candidate has " +
 				"EvictionProtection=true), 'empty' (no managed processes), " +
-				"'runtime_ineligible' (every managed process is on a shared daemon, " +
-				"such as oMLX or Ollama, that the agent does not own).",
+				"'runtime_ineligible' (every managed process is a model in a shared daemon, " +
+				"such as oMLX, Ollama or a daemon MetalRuntime, that the agent does not own).",
 		},
 		[]string{"reason"},
 	)
@@ -314,6 +321,7 @@ var AgentCollectors = []prometheus.Collector{
 	vmGuestEngineRSSBytes,
 	memoryPressureLevelGauge,
 	evictionsTotal,
+	memoryPreemptionsTotal,
 	engineRecordErrorsTotal,
 	engineAdoptionsTotal,
 	evictionsSkippedTotal,

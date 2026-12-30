@@ -309,6 +309,12 @@ const (
 	// today, where the engine keeps serving (pkg/agent/admission.go).
 	ReasonInsufficientMemory string = "InsufficientMemory"
 
+	// ReasonPreemptedForMemory is set on a service whose engine the agent
+	// stopped so that a higher-priority service's start fits this host's
+	// memory budget. The message names the preempting service; the engine
+	// restarts once its charge fits again (pkg/agent/preemption.go).
+	ReasonPreemptedForMemory string = "PreemptedForMemory"
+
 	// ReasonMemoryCheckFailed is set when the memory admission check itself
 	// could not complete (resolution or estimation failure) and the agent
 	// fails closed rather than starting an unchecked process.
@@ -414,10 +420,11 @@ const ReasonModelAttestationRejected = "ModelAttestationRejected"
 
 // MetalAgentRefusalReasons lists every SchedulingStatus value the metal agent
 // writes and clears itself, most of them when it refuses to start a service.
-// Two are not only refusals: ReasonStartFailed for a start that failed after it
-// was not refused, and ReasonInsufficientMemory for an engine this agent
+// Three are not only refusals: ReasonStartFailed for a start that failed after
+// it was not refused, ReasonInsufficientMemory for an engine this agent
 // spawned or adopted whose charge does not fit its budget today, where the
-// engine keeps serving. internal/controller/scheduling.go builds its
+// engine keeps serving, and ReasonPreemptedForMemory for an engine stopped to
+// make room for a higher-priority one. internal/controller/scheduling.go builds its
 // agentRefusalReasons set from this list rather than maintaining a
 // second, independent copy; pkg/agent/refusal.go and pkg/agent/pressure.go's
 // EventReason constants for these reasons are defined equal to the constants
@@ -425,6 +432,7 @@ const ReasonModelAttestationRejected = "ModelAttestationRejected"
 // refuseStart or the memory refusal path appears here.
 var MetalAgentRefusalReasons = []string{
 	ReasonInsufficientMemory,
+	ReasonPreemptedForMemory,
 	ReasonMemoryCheckFailed,
 	ReasonEndpointNameConflict,
 	ReasonModelSourceNotAllowed,

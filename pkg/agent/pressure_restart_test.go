@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -120,12 +122,14 @@ const (
 
 // headroomFixture is a refusal fixture whose watchdog Warning threshold is
 // 0.20, so with the 100 GiB normalSample reports a restart must leave 20 GiB
-// available.
+// available. It restarts on the first Normal sample: settleFixture covers the
+// wait for pressure to stay Normal.
 func headroomFixture(t *testing.T, objs ...runtimeObject) (*MetalAgent, *recordingExecutor) {
 	t.Helper()
 	a, ex, _ := refusalFixture(t, MetalAgentConfig{WatchdogConfig: &MemoryWatchdogConfig{
 		Interval: time.Second, WarningThreshold: 0.20, CriticalThreshold: 0.10,
 	}}, objs...)
+	a.restartSettleTime = 0
 	return a, ex
 }
 
@@ -496,9 +500,10 @@ func TestHandleMemoryPressure_QueuedRestartReservesHeadroom(t *testing.T) {
 }
 
 // TestPickRestartable pins the headroom arithmetic: services are taken in key
-// order while their summed footprint, plus what is already reserved, leaves at
-// least floor bytes available; one that does not fit, or whose backoff has
-// not passed, is skipped, and a later one may still fit.
+// order while their summed need (the larger of footprint and charge), plus
+// what is already reserved, leaves at least floor bytes available and their
+// charges fit the budget next to the committed ones; one that does not fit, or
+// whose backoff has not passed, is skipped, and a later one may still fit.
 func TestPickRestartable(t *testing.T) {
 	const gib = 1 << 30
 	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
@@ -506,32 +511,44 @@ func TestPickRestartable(t *testing.T) {
 	tests := []struct {
 		name      string
 		blocked   map[string]uint64 // key -> footprint in GiB
+		charges   map[string]uint64 // key -> charge in GiB
 		waiting   string            // key whose notBefore is still ahead
 		available uint64            // GiB
 		reserved  uint64            // GiB
+		committed uint64            // GiB of the 60 GiB charge capacity
 		want      []string
 	}{
-		{"fits", map[string]uint64{"a": 30}, "", 55, 0, []string{"a"}},
-		{"under the floor", map[string]uint64{"a": 30}, "", 45, 0, nil},
-		{"exactly the floor", map[string]uint64{"a": 30}, "", 50, 0, []string{"a"}},
-		{"second does not fit with the first", map[string]uint64{"a": 20, "b": 20}, "", 55, 0, []string{"a"}},
-		{"smaller later one fits", map[string]uint64{"a": 40, "b": 10}, "", 45, 0, []string{"b"}},
-		{"unknown footprint reserves nothing", map[string]uint64{"a": 0}, "", 20, 0, []string{"a"}},
-		{"more than available", map[string]uint64{"a": 90}, "", 60, 0, nil},
-		{"reserved counts", map[string]uint64{"a": 20}, "", 55, 20, nil},
-		{"backoff not passed", map[string]uint64{"a": 10, "b": 10}, "a", 55, 0, []string{"b"}},
+		{"fits", map[string]uint64{"a": 30}, nil, "", 55, 0, 0, []string{"a"}},
+		{"under the floor", map[string]uint64{"a": 30}, nil, "", 45, 0, 0, nil},
+		{"exactly the floor", map[string]uint64{"a": 30}, nil, "", 50, 0, 0, []string{"a"}},
+		{"second does not fit with the first", map[string]uint64{"a": 20, "b": 20}, nil, "", 55, 0, 0, []string{"a"}},
+		{"smaller later one fits", map[string]uint64{"a": 40, "b": 10}, nil, "", 45, 0, 0, []string{"b"}},
+		{"unknown footprint reserves nothing", map[string]uint64{"a": 0}, nil, "", 20, 0, 0, []string{"a"}},
+		{"more than available", map[string]uint64{"a": 90}, nil, "", 60, 0, 0, nil},
+		{"reserved counts", map[string]uint64{"a": 20}, nil, "", 55, 20, 0, nil},
+		{"backoff not passed", map[string]uint64{"a": 10, "b": 10}, nil, "a", 55, 0, 0, []string{"b"}},
+		{"a charge above the footprint is the need", map[string]uint64{"a": 5}, map[string]uint64{"a": 30}, "",
+			45, 0, 0, nil},
+		{"charge fits the budget", map[string]uint64{"a": 5}, map[string]uint64{"a": 10}, "", 55, 0, 50,
+			[]string{"a"}},
+		{"charge over the budget", map[string]uint64{"a": 5}, map[string]uint64{"a": 11}, "", 55, 0, 50, nil},
+		{"charges add up", map[string]uint64{"a": 5, "b": 5}, map[string]uint64{"a": 10, "b": 10}, "", 90, 0, 41,
+			[]string{"a"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			blocked := make(map[string]evictedService, len(tt.blocked))
 			for key, footprint := range tt.blocked {
-				svc := evictedService{footprint: footprint * gib}
+				svc := evictedService{footprint: footprint * gib, charge: tt.charges[key] * gib}
 				if key == tt.waiting {
 					svc.notBefore = later
 				}
 				blocked[key] = svc
 			}
-			got := pickRestartable(blocked, now, tt.available*gib, 20*gib, tt.reserved*gib)
+			got := pickRestartable(blocked, now, restartRoom{
+				available: tt.available * gib, floor: 20 * gib, reservedFootprint: tt.reserved * gib,
+				chargeCapacity: 60 * gib, committedCharge: tt.committed * gib,
+			})
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("pickRestartable = %v, want %v", got, tt.want)
 			}
@@ -846,5 +863,114 @@ func TestHandleMemoryPressure_EvictedRestartLeavesNoRestartDelay(t *testing.T) {
 	}
 	if !st.nextAt.Equal(clock) {
 		t.Errorf("first health restart after the eviction restart runs at %v, want at once (%v)", st.nextAt, clock)
+	}
+}
+
+// settleFixture is a headroom fixture that waits for pressure to stay Normal
+// for the default settle time, on a clock the test moves. svc-batch and
+// svc-high run, both registered.
+func settleFixture(t *testing.T) (a *MetalAgent, ex *recordingExecutor, clock *time.Time) {
+	t.Helper()
+	batch := refusalISVC("svc-batch")
+	batch.Spec.Priority = "batch"
+	high := refusalISVC("svc-high")
+	high.Spec.Priority = "high"
+	a, ex, _ = refusalFixture(t, MetalAgentConfig{EvictionEnabled: true, WatchdogConfig: &MemoryWatchdogConfig{
+		Interval: time.Second, WarningThreshold: 0.20, CriticalThreshold: 0.10,
+	}}, batch, high, refusalModel())
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	clock = &now
+	a.now = func() time.Time { return *clock }
+	for _, isvc := range []*inferencev1alpha1.InferenceService{batch, high} {
+		if err := a.ensureProcess(context.Background(), isvc); err != nil {
+			t.Fatalf("start %s: %v", isvc.Name, err)
+		}
+	}
+	return a, ex, clock
+}
+
+// criticalSample reports Critical pressure with svc-batch holding 15 GiB and
+// svc-high 50 GiB of 100 GiB, so the watchdog evicts svc-batch.
+func criticalSample(a *MetalAgent) {
+	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
+		TotalMemory: 100 << 30, AvailableMemory: 5 << 30, TotalFootprint: 65 << 30,
+		ProcessFootprint: map[string]uint64{"svc-batch": 15 << 30, "svc-high": 50 << 30},
+	})
+}
+
+// TestHandleMemoryPressure_EvictedServiceDoesNotFlap walks the cycle: an
+// evicted service does not return when pressure only eases to Warning, nor at
+// Normal while its footprint would leave less than the Warning floor, nor
+// before Normal has held for the settle time; it returns once all three hold,
+// and an eviction soon after that return waits out a longer backoff.
+func TestHandleMemoryPressure_EvictedServiceDoesNotFlap(t *testing.T) {
+	a, ex, clock := settleFixture(t)
+	ctx := context.Background()
+	const key = "default/svc-batch"
+	advance := func(d time.Duration) { *clock = clock.Add(d) }
+	sample := func(level MemoryPressureLevel, availGiB uint64) {
+		a.handleMemoryPressure(ctx, level, MemoryStats{
+			TotalMemory: 100 << 30, AvailableMemory: availGiB << 30, TotalFootprint: 50 << 30,
+		})
+		a.runDueRestarts(ctx)
+	}
+
+	criticalSample(a)
+	if !a.isPressureBlocked(key) || slices.Contains(runningKeys(a), key) {
+		t.Fatal("svc-batch was not evicted")
+	}
+
+	advance(time.Minute)
+	sample(MemoryPressureWarning, 18)
+	sample(MemoryPressureNormal, 30) // 30 - 15 leaves 15 GiB, under the 20 GiB floor
+	advance(3 * time.Minute)
+	sample(MemoryPressureNormal, 30)
+	if ex.starts != 2 || !a.isPressureBlocked(key) {
+		t.Fatalf("with too little headroom: starts = %d, blocked = %v; want 2, true", ex.starts, a.isPressureBlocked(key))
+	}
+
+	sample(MemoryPressureWarning, 18) // Normal broken: the settle starts over
+	sample(MemoryPressureNormal, 60)
+	advance(time.Minute)
+	sample(MemoryPressureNormal, 60)
+	if ex.starts != 2 || !a.isPressureBlocked(key) {
+		t.Fatalf("Normal for 1m of the 2m settle: starts = %d, blocked = %v; want 2, true",
+			ex.starts, a.isPressureBlocked(key))
+	}
+	advance(time.Minute)
+	sample(MemoryPressureNormal, 60)
+	if ex.starts != 3 || !slices.Contains(runningKeys(a), key) {
+		t.Fatalf("Normal for the 2m settle with room: starts = %d, running = %v; want 3 with svc-batch",
+			ex.starts, runningKeys(a))
+	}
+
+	advance(time.Minute)
+	criticalSample(a)
+	a.mu.RLock()
+	svc := a.pressureBlocked[key]
+	a.mu.RUnlock()
+	if got := svc.notBefore.Sub(*clock); got != evictedRestartInitialWait {
+		t.Errorf("evicted 1m after its return: restart waits %v, want %v", got, evictedRestartInitialWait)
+	}
+}
+
+// TestHandleMemoryPressure_EvictionWithdrawsEndpointBeforeStop: callers stop
+// being routed to an evicted engine before its stop starts, and its endpoint
+// is gone once it has stopped.
+func TestHandleMemoryPressure_EvictionWithdrawsEndpointBeforeStop(t *testing.T) {
+	a, ex, _ := settleFixture(t)
+	readyAtStop := true
+	ex.onStop = func() { readyAtStop, _ = endpointReady(t, a.config.K8sClient, "svc-batch") }
+
+	criticalSample(a)
+
+	if readyAtStop {
+		t.Error("svc-batch's endpoint was still Ready while its engine stopped")
+	}
+	slice := &discoveryv1.EndpointSlice{}
+	key := types.NamespacedName{Namespace: "default", Name: "svc-batch"}
+	err := a.config.K8sClient.Get(context.Background(), key, slice)
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("get svc-batch's EndpointSlice after the eviction: %v, want NotFound", err)
 	}
 }

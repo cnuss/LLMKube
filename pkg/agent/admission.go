@@ -199,6 +199,14 @@ type admissionFit struct {
 // it guards share one critical section. key is excluded from committed memory
 // because its own charge is being replaced.
 func (a *MetalAgent) fitAdmissionLocked(key string, b *admissionBudget, estimate MemoryEstimate) admissionFit {
+	return a.fitAdmissionWithoutLocked(func(k string) bool { return k == key }, b, estimate)
+}
+
+// fitAdmissionWithoutLocked is fitAdmissionLocked with every key excluded
+// reports left out of committed memory. Caller holds a.mu.
+func (a *MetalAgent) fitAdmissionWithoutLocked(
+	excluded func(string) bool, b *admissionBudget, estimate MemoryEstimate,
+) admissionFit {
 	if !b.budget.Fits {
 		return admissionFit{message: b.shortfallMessage(), logKV: []interface{}{"source", b.resolved.Source}}
 	}
@@ -210,12 +218,12 @@ func (a *MetalAgent) fitAdmissionLocked(key string, b *admissionBudget, estimate
 	// counts against the host-wide budget; a service in the agent's cgroup
 	// must also fit next to the other in-cgroup services under the cgroup's
 	// budget.
-	committed, holders := a.committedMemoryLocked(key, false)
+	committed, holders := a.committedMemoryWithoutLocked(excluded, false)
 	if msg, ok := memoryRefusal(estimate.TotalBytes, committed, max(b.host, b.budget.BudgetBytes), holders); !ok {
 		return admissionFit{message: msg, logKV: []interface{}{"committed", formatMemory(committed)}}
 	}
 	if !b.hostWide {
-		inCgroup, inCgroupHolders := a.committedMemoryLocked(key, true)
+		inCgroup, inCgroupHolders := a.committedMemoryWithoutLocked(excluded, true)
 		capacity := max(b.service, b.budget.BudgetBytes)
 		if msg, ok := memoryRefusal(estimate.TotalBytes, inCgroup, capacity, inCgroupHolders); !ok {
 			return admissionFit{message: msg, logKV: []interface{}{"committed", formatMemory(inCgroup)}}
@@ -369,7 +377,8 @@ func (a *MetalAgent) reestimatePendingAdoptedCharges(ctx context.Context) {
 // standing report's message without an Event after that, arming the next check
 // on the same backoff a start refusal uses. An engine stored without a charge
 // record is fitted with its recorded bytes at the context size its service
-// asks for. The engine itself is never touched.
+// asks for. The engine itself is never touched, and a report never preempts
+// another engine: only a start's admission does (preemption.go).
 func (a *MetalAgent) recheckServingCharge(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, p *ManagedProcess,
 ) {

@@ -63,7 +63,9 @@ var priorityValues = map[string]int32{
 // a start that failed and is being retried on the restart backoff
 // (pkg/agent/start_failure.go), and the report on an engine this agent spawned
 // or adopted whose charge does not fit its memory budget today, where the
-// engine keeps serving (pkg/agent/admission.go). The agent clears a refusal
+// engine keeps serving (pkg/agent/admission.go), and PreemptedForMemory, on an
+// engine stopped to make room for a higher-priority one
+// (pkg/agent/preemption.go). The agent clears a refusal
 // itself once an engine runs, and the report once the charge fits (#777).
 //
 // A stale or unparseable slice heartbeat does not replace them while the

@@ -228,20 +228,26 @@ func TestPickEvictionTarget_AllProtectedReturnsAllProtectedReason(t *testing.T) 
 }
 
 // TestPickEvictionTarget_AllRuntimeIneligibleReturnsRuntimeReason is the
-// pre-existing oMLX/Ollama path. Reason renamed from the implicit catch-all
-// to runtime_ineligible so operators see "no llama-server workloads to
-// evict here" rather than thinking they have a protection-config issue.
+// shared-daemon path: oMLX, Ollama and a daemon MetalRuntime. Operators see
+// runtime_ineligible rather than thinking they have a protection-config
+// issue.
 func TestPickEvictionTarget_AllRuntimeIneligibleReturnsRuntimeReason(t *testing.T) {
 	processes := map[string]*ManagedProcess{
 		"default/ollama-only": {
 			Name: "ollama-model", Namespace: "default", Priority: "low",
+			Runtime:   runtimeOllama,
 			ModelPath: "", // no path; oMLX/Ollama keep the model on the daemon side
 			ModelID:   "qwen3:8b",
 			StartedAt: time.Now(),
 		},
 		"default/omlx-only": {
-			Name: "omlx-model", Namespace: "default", Priority: "low",
+			Name: "omlx-model", Namespace: "default", Priority: "low", Runtime: runtimeOMLX, PID: 4242,
 			ModelID: "mlx-community/Qwen3-4B-4bit", StartedAt: time.Now(),
+		},
+		"default/daemon-runtime": {
+			Name: "daemon-model", Namespace: "default", Priority: "low", Runtime: "lmstudio",
+			ModelID: "qwen3-8b", MetalRuntime: &metalRuntimeEngine{Name: "lmstudio", Daemon: true},
+			StartedAt: time.Now(),
 		},
 	}
 	got, reason := pickEvictionTarget(processes, nil)
@@ -339,5 +345,54 @@ func TestPickEvictionTarget_SkipsRuntimeOutsideAgentCgroup(t *testing.T) {
 	}
 	if got, reason := pickEvictionTarget(processes, nil); got != nil || reason != SkipReasonRuntimeIneligible {
 		t.Errorf("pickEvictionTarget = %v, %q; want nil, %q", got, reason, SkipReasonRuntimeIneligible)
+	}
+}
+
+// TestPickEvictionTarget_MetalRuntimeProcessIsACandidate: a MetalRuntime
+// binary or image engine names its model in ModelID, but its process is the
+// agent's to stop, so it is evicted before a higher-priority engine.
+func TestPickEvictionTarget_MetalRuntimeProcessIsACandidate(t *testing.T) {
+	processes := map[string]*ManagedProcess{
+		"default/qwen": {
+			Name: "qwen", Namespace: "default", Priority: "high", PID: 101,
+			Runtime: runtimeLlamaCPP, Executor: "vz", StartedAt: time.Now().Add(-time.Hour),
+		},
+		"default/laya": {
+			Name: "laya", Namespace: "default", Priority: "batch", PID: 102,
+			Runtime: "laya", ModelID: "laya",
+			MetalRuntime: &metalRuntimeEngine{Name: "laya"}, StartedAt: time.Now(),
+		},
+	}
+	footprints := map[string]uint64{"qwen": 10 << 30, "laya": 1 << 30}
+	got, reason := pickEvictionTarget(processes, footprints)
+	if got == nil || got.Name != "laya" {
+		t.Fatalf("pickEvictionTarget = %v (reason %q), want the batch MetalRuntime engine laya", got, reason)
+	}
+
+	processes["default/laya"].EvictionProtection = true
+	got, reason = pickEvictionTarget(processes, footprints)
+	if got == nil || got.Name != "qwen" {
+		t.Fatalf("pickEvictionTarget = %v (reason %q), want qwen once laya is protected", got, reason)
+	}
+}
+
+// TestPickEvictionTarget_SkipsDaemonMetalRuntime: a model a daemon
+// MetalRuntime serves is not stopped with its daemon, so it is never picked.
+func TestPickEvictionTarget_SkipsDaemonMetalRuntime(t *testing.T) {
+	processes := map[string]*ManagedProcess{
+		"default/llama": {
+			Name: "llama", Namespace: "default", Priority: "high", PID: 101,
+			Runtime: runtimeLlamaCPP, StartedAt: time.Now(),
+		},
+		"default/daemon-model": {
+			Name: "daemon-model", Namespace: "default", Priority: "batch",
+			Runtime: "lmstudio", ModelID: "qwen3-8b",
+			MetalRuntime: &metalRuntimeEngine{Name: "lmstudio", Daemon: true}, StartedAt: time.Now(),
+		},
+	}
+	got, reason := pickEvictionTarget(processes, nil)
+	if got == nil || got.Name != "llama" {
+		t.Fatalf("pickEvictionTarget = %v (reason %q), want llama: a daemon MetalRuntime model is not ours to stop",
+			got, reason)
 	}
 }

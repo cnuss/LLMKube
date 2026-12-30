@@ -777,3 +777,21 @@ func TestValidateModelStoreCleanup(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateMemoryPreemption: --memory-preemption-enabled is refused without
+// the watchdog that restarts what it stops.
+func TestValidateMemoryPreemption(t *testing.T) {
+	for _, cfg := range []*AgentConfig{
+		{},
+		{WatchdogInterval: 10 * time.Second},
+		{MemoryPreemptionEnabled: true, WatchdogInterval: 10 * time.Second},
+	} {
+		if err := validateMemoryPreemption(cfg); err != nil {
+			t.Errorf("validateMemoryPreemption(%+v): %v", *cfg, err)
+		}
+	}
+	err := validateMemoryPreemption(&AgentConfig{MemoryPreemptionEnabled: true})
+	if err == nil || !strings.Contains(err.Error(), "--memory-watchdog-interval") {
+		t.Errorf("preemption without a watchdog: %v, want an error naming --memory-watchdog-interval", err)
+	}
+}

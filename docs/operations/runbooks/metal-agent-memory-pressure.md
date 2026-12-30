@@ -87,7 +87,7 @@ One or more of:
    | `empty` | no managed processes at all | nothing for the agent to evict |
    | `floor` | refused to evict the last managed process | single-tenant host by design |
    | `all_protected` | every candidate has `evictionProtection: true` | review your protection settings |
-   | `runtime_ineligible` | every managed process is on a shared daemon (oMLX / Ollama) the agent does not own at the OS level | killing them here would not free memory |
+   | `runtime_ineligible` | every managed process is a model in a shared daemon (oMLX, Ollama, a MetalRuntime with `spec.daemon`) the agent does not own at the OS level | stopping them here would not free the daemon's memory |
 
 ## Mitigate (immediate)
 

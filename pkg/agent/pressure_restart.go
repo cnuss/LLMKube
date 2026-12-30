@@ -29,12 +29,13 @@ import (
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
 
-// Restarts of services evicted under memory pressure (#2078). A blocked
-// service stays down until pressure is Normal and the available memory has
-// room for it (pickRestartable); its restart then goes through the event
-// loop's restart queue (queueRestart in health_restart.go), which re-checks
-// the service before starting it and is cancelled by a delete, scale-to-zero,
-// eviction or shutdown.
+// Restarts of services evicted under memory pressure (#2078), or preempted by
+// a higher-priority start (preemption.go). A blocked service stays down until
+// pressure has been Normal for restartSettleTime and both the available
+// memory and this host's memory budget have room for it (pickRestartable);
+// its restart then goes through the event loop's restart queue (queueRestart
+// in health_restart.go), which re-checks the service before starting it and
+// is cancelled by a delete, scale-to-zero, eviction or shutdown.
 //
 // Every service that fits is queued on the same Normal sample: the headroom
 // is summed across them, and a queued service keeps its footprint reserved until
@@ -62,6 +63,12 @@ const (
 	evictedRestartBackoffReset = 10 * time.Minute
 )
 
+// defaultEvictedRestartSettle is how long the watchdog must have reported
+// Normal before a blocked service restarts, so a dip under the Warning
+// threshold that recovers for a sample or two does not bring it back into
+// the pressure that stopped it.
+const defaultEvictedRestartSettle = 2 * time.Minute
+
 // evictedService is what the agent remembers about a service it evicted
 // under memory pressure, while the service is blocked or its restart queued.
 type evictedService struct {
@@ -72,6 +79,29 @@ type evictedService struct {
 	// notBefore is the earliest time a restart may be picked (the eviction
 	// restart backoff). Zero means at once.
 	notBefore time.Time
+	// charge is the memory admission charge (AdmittedBytes) the engine held
+	// when it was stopped: what its restart's admission will charge against
+	// this host's budget. 0 when admission did not size it.
+	charge uint64
+	// preemptor is the key of the higher-priority service whose start stopped
+	// this one (preemption.go); empty for a watchdog eviction.
+	preemptor string
+}
+
+// restartRoom is the memory a pick of blocked services is measured against.
+type restartRoom struct {
+	// available is the watchdog's available memory.
+	available uint64
+	// floor is the available memory a restart must leave (restartFloor).
+	floor uint64
+	// reservedFootprint is what queued restarts will take back that
+	// available does not show yet.
+	reservedFootprint uint64
+	// chargeCapacity is this host's memory budget for admitted charges.
+	chargeCapacity uint64
+	// committedCharge is what running engines, admitted starts and queued
+	// restarts are charged against chargeCapacity.
+	committedCharge uint64
 }
 
 // evictedRestart is one blocked service picked for a restart.
@@ -92,28 +122,35 @@ type evictionBackoff struct {
 }
 
 // pickRestartable returns, in key order, the blocked services that may restart
-// now: past their notBefore, and with each one's eviction-time footprint,
-// added to reserved and to that of the services picked before it, leaving at
-// least floor bytes of the available memory. One that does not fit stays blocked,
-// and a smaller one after it may still fit. Admission alone cannot make this
-// call: it compares one model's estimate with a fraction of total memory and
+// now: past their notBefore, with each one's need (the larger of its
+// eviction-time footprint and its charge), added to the reserved footprint
+// and to that of the services picked before it, leaving at least floor bytes
+// of the available memory, and with its charge fitting the budget next to the
+// committed charges and those picked before it. One that does not fit stays
+// blocked, and a smaller one after it may still fit. Admission alone cannot
+// make this call: it compares charges with a fraction of total memory and
 // never looks at what is available, so a service evicted for pressure that
 // has not gone away would pass it and push the host straight back into
-// pressure.
-func pickRestartable(
-	blocked map[string]evictedService, now time.Time, available, floor, reserved uint64,
-) []string {
+// pressure. The charge check keeps a service blocked while the engines
+// running hold the budget its restart's admission needs, instead of queueing
+// a restart admission would refuse.
+func pickRestartable(blocked map[string]evictedService, now time.Time, room restartRoom) []string {
 	var picked []string
+	reserved, charged := room.reservedFootprint, room.committedCharge
 	for _, key := range slices.Sorted(maps.Keys(blocked)) {
 		svc := blocked[key]
 		if now.Before(svc.notBefore) {
 			continue
 		}
-		need := reserved + svc.footprint
-		if need > available || available-need < floor {
+		need := reserved + max(svc.footprint, svc.charge)
+		if need > room.available || room.available-need < room.floor {
+			continue
+		}
+		if svc.charge > 0 && charged+svc.charge > room.chargeCapacity {
 			continue
 		}
 		reserved = need
+		charged += svc.charge
 		picked = append(picked, key)
 	}
 	return picked
@@ -130,6 +167,15 @@ func (a *MetalAgent) restartFloor(total uint64) uint64 {
 	return uint64(a.config.WatchdogConfig.WarningThreshold * float64(total))
 }
 
+// restartSettle is how long pressure must have been Normal before a blocked
+// service restarts. Without a watchdog (unit tests) nothing waits.
+func (a *MetalAgent) restartSettle() time.Duration {
+	if a.config.WatchdogConfig == nil {
+		return 0
+	}
+	return a.restartSettleTime
+}
+
 // restartCandidatesLocked returns the blocked services that may restart now
 // (pickRestartable). Services whose restart is already queued keep their footprint
 // reserved: available memory does not show them until their engine is up.
@@ -138,7 +184,7 @@ func (a *MetalAgent) restartFloor(total uint64) uint64 {
 // The caller must hold a.mu.
 func (a *MetalAgent) restartCandidatesLocked(stats MemoryStats, transition bool) []evictedRestart {
 	now := a.now()
-	var reserved uint64
+	var reserved, queuedCharge uint64
 	for key, svc := range a.pressureRestarting {
 		if a.restarts[key] == nil && a.processes[key] == nil && !a.starting[key] {
 			// Cancelled (deleted, stopped, shut down) or dropped as gone.
@@ -146,6 +192,9 @@ func (a *MetalAgent) restartCandidatesLocked(stats MemoryStats, transition bool)
 			continue
 		}
 		reserved += svc.footprint
+		if _, admitted := a.reservedMemory[key]; !admitted && a.processes[key] == nil {
+			queuedCharge += svc.charge
+		}
 	}
 	for key, rec := range a.evictionBackoff {
 		_, blocked := a.pressureBlocked[key]
@@ -157,17 +206,31 @@ func (a *MetalAgent) restartCandidatesLocked(stats MemoryStats, transition bool)
 	if len(a.pressureBlocked) == 0 {
 		return nil
 	}
-
-	floor := a.restartFloor(stats.TotalMemory)
-	keys := pickRestartable(a.pressureBlocked, now, stats.AvailableMemory, floor, reserved)
 	log := a.logger.Debugw
 	if transition {
 		log = a.logger.Infow
 	}
+	settle := a.restartSettle()
+	if settle > 0 && (a.pressureNormalSince.IsZero() || now.Sub(a.pressureNormalSince) < settle) {
+		log("memory pressure normal; evicted services wait for it to stay normal",
+			"normalSince", a.pressureNormalSince, "settle", settle, "stillBlocked", len(a.pressureBlocked))
+		return nil
+	}
+
+	committed, _ := a.committedMemoryLocked()
+	room := restartRoom{
+		available:         stats.AvailableMemory,
+		floor:             a.restartFloor(stats.TotalMemory),
+		reservedFootprint: reserved,
+		chargeCapacity:    uint64(float64(stats.TotalMemory) * a.memoryFraction),
+		committedCharge:   committed + queuedCharge,
+	}
+	keys := pickRestartable(a.pressureBlocked, now, room)
 	log("memory pressure normal; restarting evicted services that fit the headroom",
 		"restarting", len(keys), "stillBlocked", len(a.pressureBlocked)-len(keys),
 		"available", formatMemory(stats.AvailableMemory), "reserved", formatMemory(reserved),
-		"floor", formatMemory(floor))
+		"floor", formatMemory(room.floor), "committedCharge", formatMemory(room.committedCharge),
+		"chargeCapacity", formatMemory(room.chargeCapacity))
 	items := make([]evictedRestart, 0, len(keys))
 	for _, key := range keys {
 		items = append(items, evictedRestart{key: key, svc: a.pressureBlocked[key]})
@@ -347,20 +410,25 @@ func (a *MetalAgent) noteEvictedRestarted(ctx context.Context, key string) {
 // describe`s a service that "won't start" can see why.
 func (a *MetalAgent) refuseBlockedStart(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, exists bool,
-	level MemoryPressureLevel,
+	level MemoryPressureLevel, svc evictedService,
 ) error {
 	if isvcStopped(isvc) {
 		return a.releaseStoppedEvicted(ctx, isvc, key, exists)
 	}
 	a.logger.Warnw("skipping ensureProcess; eviction-blocked until memory has room",
-		"namespace", isvc.Namespace, "name", isvc.Name, "pressureLevel", level.String())
+		"namespace", isvc.Namespace, "name", isvc.Name, "pressureLevel", level.String(),
+		"preemptor", svc.preemptor)
+	stopped := "previous process was evicted under memory pressure"
+	if svc.preemptor != "" {
+		stopped = "previous process was preempted for memory by " + svc.preemptor
+	}
 	// A ManagedProcess shell with just the IS coordinates: emitInferenceEvent
 	// re-fetches the live IS for the event target.
 	a.emitInferenceEvent(ctx, &ManagedProcess{Namespace: isvc.Namespace, Name: isvc.Name},
 		corev1.EventTypeWarning, EventReasonRespawnBlocked,
-		"Respawn blocked: previous process was evicted under memory pressure and restarts once "+
-			"available memory has room for it (pressure is %s)",
-		level.String(),
+		"Respawn blocked: %s and restarts once memory pressure has been Normal for %s and "+
+			"available memory and this host's memory budget have room for it (pressure is %s)",
+		stopped, eventDelay(a.restartSettle()), level.String(),
 	)
 	return nil
 }

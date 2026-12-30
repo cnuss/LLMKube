@@ -117,16 +117,73 @@ the guard, the watchdog picks a target by these rules, in order:
 
 1. **Safety floor.** With one managed process or none, nothing is evicted:
    a single-tenant Mac should not be emptied by its own watchdog.
-2. **Only llama-server.** oMLX and Ollama run as shared daemons that the
-   agent does not own, so stopping them this way frees no per-model memory.
+2. **Only engines the agent owns.** Every engine whose process the agent
+   started or adopted is a candidate: llama-server, natively or under
+   `spec.executor: vz`, a MetalRuntime binary or image, mlx-server,
+   vllm-swift and TensorFold. A model in a shared daemon is not: oMLX,
+   Ollama and a MetalRuntime with `spec.daemon` keep running when one of
+   their models is stopped, so stopping it this way frees no memory the
+   watchdog can count on.
 3. **Opt-outs.** Services with `spec.evictionProtection: true` are skipped.
 4. **Lowest `spec.priority`.** The same scale used for GPU scheduling, from
    lowest to highest: `batch`, `low`, `normal`, `high`, `critical`.
 5. **Ties.** The largest footprint, then the oldest start.
 
-An evicted service stays stopped until pressure returns to Normal, so the
-controller cannot start it again into the same pressure. Once pressure is
-Normal and available memory has room for it, the agent starts it again.
+Before the engine stops, its EndpointSlice endpoint is marked not ready, so
+callers stop being routed to it at once rather than after the stop's grace
+period; once it has stopped, the agent removes its Service and EndpointSlice
+as it does for a scale to zero.
+
+An evicted service stays stopped, so the controller cannot start it again
+into the same pressure. The agent starts it again only when all of these
+hold:
+
+- Pressure has been Normal for 2 minutes without a break. A Warning or
+  Critical sample starts the 2 minutes over.
+- Available memory, less the larger of the engine's footprint when it was
+  evicted and its memory charge, stays at or above the Warning threshold
+  (`--memory-pressure-warning`, 20% of total by default). The band between
+  that and the Critical threshold is the margin that keeps a service
+  evicted at Critical from coming straight back to it.
+- Its charge fits this host's memory budget next to the engines running.
+- Its restart backoff has passed. The first restart after an eviction does
+  not wait; a service evicted again less than 10 minutes after it came back
+  waits 1 minute, then 2, 4 and so on up to 30 minutes, and a service that
+  stays up for 10 minutes starts from no wait again.
+
+## Priority at admission: preemption
+
+Eviction acts on measured pressure. Admission acts on charges: a start that
+does not fit the memory budget next to the engines already running is
+refused with `InsufficientMemory`, whatever their priority. With
+`--memory-preemption-enabled` (off by default, like eviction, because it
+stops running engines), such a start stops lower-priority engines on the
+same agent instead, when that makes it fit, after Kubernetes pod
+preemption:
+
+- Only an engine of strictly lower `spec.priority` than the starting
+  service is stopped, never one of equal or higher priority, never one with
+  `spec.evictionProtection: true`, and never a model in a shared daemon
+  (oMLX, Ollama, a daemon MetalRuntime).
+- Engines are taken lowest priority first, then largest charge, until the
+  start fits; then every one the start still fits without is kept.
+- When stopping every candidate would not make the start fit, nothing is
+  stopped and the start is refused as before.
+- A stopped service gets `status.schedulingStatus: PreemptedForMemory` and
+  a Warning Event naming the service that preempted it. Its endpoint is
+  withdrawn before its engine stops.
+- It restarts like an evicted service, on the rules above, once its charge
+  fits this host's budget again. Its restart is an admission like any other:
+  it can preempt only engines of lower priority than its own, so it never
+  preempts the service that stopped it.
+
+Only a start preempts, whether a first start, a restart after a crash or a
+spec change. The 30-second serving-budget refit and the re-estimate of an
+adopted engine report a charge that does not fit and stop nothing.
+
+Preemption needs the watchdog (`--memory-watchdog-interval` above 0), whose
+Normal samples restart the services it stops; the agent refuses to start
+with `--memory-preemption-enabled` and no watchdog.
 
 ## Turn on eviction
 
@@ -136,6 +193,7 @@ These are flags on the agent on the Mac, not Helm values. Give them to
 ```bash
 llmkube metal join llmkube://... \
   --agent-arg eviction-enabled=true \
+  --agent-arg memory-preemption-enabled=true \
   --agent-arg memory-pressure-critical=0.10 \
   --agent-arg memory-pressure-warning=0.20
 ```
@@ -238,5 +296,6 @@ The agent serves these on `127.0.0.1:9090/metrics` on the Mac. The
 | `llmkube_metal_agent_memory_pressure_level` | gauge | 0 Normal, 1 Warning, 2 Critical. Page on Critical: host memory is under stress. |
 | `llmkube_metal_agent_evictions_total` | counter | Services stopped by the watchdog. A non-zero rate means it is pruning under pressure. |
 | `llmkube_metal_agent_engine_memory_limit_restarts_total{name,namespace}` | counter | Engines restarted for staying above their memory limit. A service that keeps showing up here is leaking or under-charged. |
+| `llmkube_metal_agent_memory_preemptions_total` | counter | Engines stopped so a higher-priority start fits the memory budget (`--memory-preemption-enabled`). |
 | `llmkube_metal_agent_evictions_skipped_total{reason}` | counter | Why an eviction did not happen: `disabled`, `below_guard`, `empty`, `floor`, `all_protected` or `runtime_ineligible`. |
 | `llmkube_metal_agent_process_rss_bytes` | gauge | Memory footprint per managed process (phys_footprint on macOS, RSS on Linux), for capacity planning and spotting the model that is growing. |

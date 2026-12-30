@@ -71,6 +71,7 @@ var knownReasonConstants = map[string]string{
 	"EventReasonImagePlatformNotAvailable":     EventReasonImagePlatformNotAvailable,
 	"EventReasonMemoryCheckFailed":             EventReasonMemoryCheckFailed,
 	"EventReasonInsufficientMemory":            EventReasonInsufficientMemory,
+	"EventReasonPreemptedForMemory":            EventReasonPreemptedForMemory,
 	"EventReasonStartFailed":                   EventReasonStartFailed,
 }
 

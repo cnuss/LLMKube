@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -131,6 +132,12 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 	a.mu.Lock()
 	previous := a.lastPressureLevel
 	a.lastPressureLevel = level
+	switch {
+	case level != MemoryPressureNormal:
+		a.pressureNormalSince = time.Time{}
+	case a.pressureNormalSince.IsZero():
+		a.pressureNormalSince = a.now()
+	}
 	var restart []evictedRestart
 	if level == MemoryPressureNormal {
 		restart = a.restartCandidatesLocked(stats, level != previous)
@@ -252,9 +259,14 @@ func (a *MetalAgent) handleMemoryPressure(ctx context.Context, level MemoryPress
 	a.pressureBlocked[key] = evictedService{
 		footprint: stats.ProcessFootprint[managedProcessFootprintKey(target)],
 		notBefore: a.nextEvictedRestartLocked(key),
+		charge:    target.AdmittedBytes,
 	}
 	delete(a.pressureRestarting, key)
 	a.mu.Unlock()
+
+	// Callers stop being routed to the engine before its stop begins, rather
+	// than after the grace period, when deleteProcess removes the endpoint.
+	a.withdrawStoppingEndpoint(ctx, target)
 
 	if err := a.updateMemoryPressureCondition(ctx, target, MemoryPressureCritical,
 		fmt.Sprintf("Evicted by memory watchdog: total footprint %s of %s",
@@ -359,8 +371,9 @@ func (a *MetalAgent) updateMemoryPressureCondition(
 		reason = ReasonMemoryCritical
 	}
 	// If we're patching after an eviction, override the reason: the user
-	// cares more that we evicted than what level fired it.
-	if a.isPressureBlocked(key.String()) {
+	// cares more that we evicted than what level fired it. A preempted
+	// service reports its stop on SchedulingStatus instead.
+	if a.isEvictedByWatchdog(key.String()) {
 		reason = ReasonEvicted
 	}
 
@@ -374,6 +387,25 @@ func (a *MetalAgent) updateMemoryPressureCondition(
 	})
 
 	return a.config.K8sClient.Status().Update(ctx, isvc)
+}
+
+// withdrawStoppingEndpoint flips the endpoint of an engine the agent is about
+// to stop for memory to Ready=false, so callers stop being routed to it before
+// its stop's grace period starts.
+func (a *MetalAgent) withdrawStoppingEndpoint(ctx context.Context, p *ManagedProcess) {
+	if a.config.K8sClient == nil {
+		return
+	}
+	a.withdrawEndpoint(ctx, p.Name, p.Namespace)
+}
+
+// isEvictedByWatchdog reports whether key is blocked after a watchdog
+// eviction, not a preemption.
+func (a *MetalAgent) isEvictedByWatchdog(key string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	svc, blocked := a.pressureBlocked[key]
+	return blocked && svc.preemptor == ""
 }
 
 // isPressureBlocked reports whether the given namespacedName is currently

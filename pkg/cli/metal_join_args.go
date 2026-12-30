@@ -80,6 +80,7 @@ var metalAgentFlags = map[string]agentFlagKind{
 	"max-watch-failures":                 agentFlagInt,
 	"memory-check-mode":                  agentFlagString,
 	"memory-fraction":                    agentFlagFloat,
+	"memory-preemption-enabled":          agentFlagBool,
 	"memory-pressure-critical":           agentFlagFloat,
 	"memory-pressure-warning":            agentFlagFloat,
 	"memory-watchdog-interval":           agentFlagDuration,

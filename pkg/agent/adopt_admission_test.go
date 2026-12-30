@@ -201,7 +201,7 @@ func TestAdoptedEngine_ReestimateCountsTowardCumulativeAdmission(t *testing.T) {
 		t.Errorf("adopted engine charged %s (%d), want the current 40.1 GB estimate",
 			formatMemory(p.AdmittedBytes), p.AdmittedBytes)
 	}
-	if got, _ := a.committedMemoryLocked("", false); got != p.AdmittedBytes {
+	if got, _ := a.committedMemoryLocked(); got != p.AdmittedBytes {
 		t.Errorf("committed memory = %s, want the adopted engine's re-estimated charge %s",
 			formatMemory(got), formatMemory(p.AdmittedBytes))
 	}
@@ -278,7 +278,7 @@ func TestAdoptedEngine_AdmissionReestimatesAPendingEngineFirst(t *testing.T) {
 	wantReestimatedCharge(t, a.processes["default/phi"].AdmittedBytes)
 	if alphaErr == nil {
 		a.mu.Lock()
-		committed, holders := a.committedMemoryLocked("", false)
+		committed, holders := a.committedMemoryLocked()
 		a.mu.Unlock()
 		t.Fatalf("alpha (40.1 GB) was admitted before the adopted engine's charge was re-estimated; "+
 			"committed now %s across %v", formatMemory(committed), holders)

@@ -89,6 +89,7 @@ type AgentConfig struct {
 	EvictionEnabled           bool
 	EngineMemoryLimitFactor   float64
 	EngineMemoryLimitWindow   time.Duration
+	MemoryPreemptionEnabled   bool
 	MaxWatchFailures          int
 	HealthFailureThreshold    int
 	InferenceServiceAllowlist string
@@ -521,6 +522,17 @@ func configureMemoryWatchdog(cfg *AgentConfig, agentCfg *agent.MetalAgentConfig,
 	return nil
 }
 
+// validateMemoryPreemption checks that --memory-preemption-enabled has the
+// watchdog it needs: a preempted engine restarts on the watchdog's Normal
+// samples, so without one it would stay stopped.
+func validateMemoryPreemption(cfg *AgentConfig) error {
+	if cfg.MemoryPreemptionEnabled && cfg.WatchdogInterval <= 0 {
+		return fmt.Errorf("--memory-preemption-enabled needs --memory-watchdog-interval above 0, got %s",
+			cfg.WatchdogInterval)
+	}
+	return nil
+}
+
 // engineMemoryLimitConfig is the engine memory limit
 // --engine-memory-limit-factor and --engine-memory-limit-window set, or nil
 // for a window of 0.
@@ -881,6 +893,10 @@ func main() {
 		"How long an engine's measured memory footprint must stay above its limit, on every memory "+
 			"watchdog sample, before the agent stops it and restarts it with a Warning Event (0 to disable). "+
 			"Needs the memory watchdog.")
+	flag.BoolVar(&cfg.MemoryPreemptionEnabled, "memory-preemption-enabled", false,
+		"When a start does not fit the memory budget, stop lower-priority engines on this host "+
+			"(spec.priority, never one with evictionProtection) whose charges make it fit; "+
+			"needs --memory-watchdog-interval, which restarts them once they fit again")
 	flag.IntVar(&cfg.MaxWatchFailures, "max-watch-failures", agent.DefaultMaxConsecutiveFailures,
 		"Consecutive failed InferenceService lists (one every 5s) after which the agent counts the "+
 			"Kubernetes API as unreachable: it logs that once, keeps every engine serving with its "+
@@ -1072,6 +1088,10 @@ func main() {
 		logger.Errorw("invalid model store cleanup setting", "error", err)
 		os.Exit(1)
 	}
+	if err := validateMemoryPreemption(cfg); err != nil {
+		logger.Errorw("invalid memory preemption setting", "error", err)
+		os.Exit(1)
+	}
 	logger.Infow("model download cap", "maxDownloadBytes", maxDownloadBytes,
 		"downloadFreeSpaceHeadroom", downloadFreeSpaceHeadroom)
 
@@ -1179,6 +1199,7 @@ func main() {
 		ApplePowerInterval:        cfg.ApplePowerInterval,
 		PowermetricsBin:           cfg.PowermetricsBin,
 		EvictionEnabled:           cfg.EvictionEnabled,
+		MemoryPreemptionEnabled:   cfg.MemoryPreemptionEnabled,
 		AllowedModelRoots:         allowedModelRoots,
 		AllowedBinaryRoots:        allowedBinaryRoots,
 		AllowedDownloadHosts:      splitCSV(cfg.AllowedDownloadHosts),
