@@ -19,9 +19,10 @@
 #       Metal GPU device loads. Runs on macOS with cmake and Xcode's command
 #       line tools.
 #   hack/build-llmkube-vm-guest.sh apir-guest <output dir>
-#       The guest half: libggml-virtgpu.so at the same revision, built with
-#       GGML_BACKEND_DL as upstream's images are, and the libdrm.so.2 it needs,
-#       in a linux/arm64 Ubuntu 24.04 container (the images' base).
+#       The guest half: libggml-virtgpu.so at the same revision with
+#       pkg/vm/guest/apir/*.patch, built with GGML_BACKEND_DL as upstream's
+#       images are, and the libdrm.so.2 it needs, in a linux/arm64 Ubuntu
+#       24.04 container (the images' base).
 #
 #   hack/build-llmkube-vm-guest.sh apir-build-record
 #       Prints the llama-cpp-build.json both halves write, the build they come
@@ -103,6 +104,9 @@ build_apir_guest() {
   work="$(mktemp -d "${TMPDIR:-/tmp}/llmkube-vm-apir-guest.XXXXXX")"
   trap 'rm -rf "$work"' RETURN
   fetch_llama_cpp "$work/llama.cpp" "$(go_constant LlamaCppRevision)"
+  for patch in "$guest"/apir/*.patch; do
+    git -C "$work/llama.cpp" apply "$patch"
+  done
   rm -rf "$output"
   mkdir -p "$output"
   out_dir="$(cd "$output" && pwd)"
