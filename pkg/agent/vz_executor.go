@@ -138,14 +138,16 @@ const llamaServerDefaultCtxCheckpoints = 32
 // the guest's memory beyond its loaded model, which llama.cpp does not size
 // to the memory it has: the host-RAM prompt cache, --cache-ram MiB (8192 by
 // default), and up to --ctx-checkpoints context checkpoints per slot (32 by
-// default), each a copy of a hybrid model's recurrent state, outside the
+// default), each a copy of a hybrid model's recurrent state or a
+// sliding-window model's SWA cache (contextCheckpointBytes), outside the
 // cache's limit. Both live in the guest under API Remoting, and a guest that
 // fills is killed by its OOM killer. The checkpoints get at most half of
 // vmPromptMemoryBytes, the cache the rest. A flag already in args (extraArgs)
 // or its LLAMA_ARG_ variable in spec.env is kept, and the checkpoints it sets
-// are charged; --ctx-checkpoints is added only for a model with recurrent
-// state, the only checkpoint size the header gives. Embedding and rerank
-// services keep the --cache-ram 0 of their mode and make no checkpoints.
+// are charged. A model whose checkpoints the header cannot size gets
+// --ctx-checkpoints 0, which costs a model that makes none nothing. Embedding
+// and rerank services keep the --cache-ram 0 of their mode and make no
+// checkpoints.
 func appendVMPromptMemoryArgs(args []string, isvc *inferencev1alpha1.InferenceService,
 	guestMemoryBytes uint64, metalGPU bool, modelShape attentionShape) []string {
 	if isvc.Spec.Mode == inferencev1alpha1.ServingModeEmbedding || isvc.Spec.Mode == inferencev1alpha1.ServingModeRerank {
@@ -159,19 +161,22 @@ func appendVMPromptMemoryArgs(args []string, isvc *inferencev1alpha1.InferenceSe
 		}
 	}
 
-	checkpointBytes := modelShape.RecurrentStatePerSeq
+	cacheTypeK, _ := llamaArgValue(args, "--cache-type-k", "-ctk")
+	cacheTypeV, _ := llamaArgValue(args, "--cache-type-v", "-ctv")
+	checkpointBytes := modelShape.contextCheckpointBytes(cacheTypeK, cacheTypeV)
 	checkpointsValue, checkpointsSet := llamaArgValue(args, "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints")
 	if !checkpointsSet {
 		checkpointsValue, checkpointsSet = envVarValue(isvc, "LLAMA_ARG_CTX_CHECKPOINTS")
 	}
 	var checkpoints uint64
 	switch {
-	case checkpointBytes == 0:
 	case checkpointsSet:
 		checkpoints = llamaServerDefaultCtxCheckpoints
 		if parsed, err := strconv.ParseUint(checkpointsValue, 10, 32); err == nil {
 			checkpoints = parsed
 		}
+	case checkpointBytes == 0:
+		args = append(args, "--ctx-checkpoints", "0")
 	default:
 		if overflow, slotCheckpointBytes := bits.Mul64(slots, checkpointBytes); overflow == 0 {
 			checkpoints = min(llamaServerDefaultCtxCheckpoints, promptMemoryBytes/2/slotCheckpointBytes)

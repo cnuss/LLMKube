@@ -143,17 +143,23 @@ survives a restart.
 The guest holds what llama.cpp keeps on the CPU: the token embeddings (its
 input layer), the CPU compute buffers, and llama-server's prompt cache and
 context checkpoints. llama-server's defaults fill up to 8 GiB of prompt
-cache (`--cache-ram 8192`) and, for a hybrid model such as Qwen3.5, keep up
-to 32 copies of its recurrent state per slot (`--ctx-checkpoints 32`), both
-grown request by request until the guest's OOM killer stops the engine. For a
-chat service the agent sizes both to the guest instead. It takes
+cache (`--cache-ram 8192`) and keep up to 32 context checkpoints per slot
+(`--ctx-checkpoints 32`), both grown request by request until the guest's
+OOM killer stops the engine. A checkpoint copies a hybrid model's recurrent
+state (Qwen3.5) or a sliding-window model's SWA cache (Gemma 3): the
+`attention.sliding_window` tokens of every KV layer, at the service's KV cache
+type. For a chat service the agent sizes both to the guest instead. It takes
 `spec.resources.memory`, less the token embeddings read from the model's GGUF
 header, 512 MiB for the compute buffers and 512 MiB for the guest kernel and
 the engine's heap. The checkpoints get at most half of what is left, and the
-prompt cache the rest. A model that keeps more than its token
+prompt cache the rest. A model whose checkpoints the header cannot size gets
+`--ctx-checkpoints 0`; llama-server makes none for a plain attention model
+anyway, and an architecture whose window llama.cpp sets in code rather than
+in the file (Gemma 2 without the key, Llama 4) loses its checkpoints. A model
+that keeps more than its token
 embeddings on the CPU (fewer `--n-gpu-layers` than its layers plus one,
 `--cpu-moe`, `--override-tensor`, `--no-kv-offload`), and a file whose
-header the agent cannot read, get `--cache-ram 0` and, for a hybrid model,
+header the agent cannot read, get `--cache-ram 0` and
 `--ctx-checkpoints 0`. Raise `spec.resources.memory` for a bigger cache. A
 `--cache-ram` or `--ctx-checkpoints` in `spec.extraArgs`, or its
 `LLAMA_ARG_CACHE_RAM` or `LLAMA_ARG_CTX_CHECKPOINTS` in `spec.env`, is kept,

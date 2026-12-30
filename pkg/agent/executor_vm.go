@@ -113,7 +113,8 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 
 	modelShape, noShape := e.modelShapes.shapeOf(modelPath, true)
 	if noShape != "" {
-		e.logger.Warnw("the VM engine's prompt cache is off: the model file's GGUF header gives no shape",
+		e.logger.Warnw("the VM engine's prompt cache and context checkpoints are off: "+
+			"the model file's GGUF header gives no shape",
 			"namespace", config.Namespace, "name", config.Name, "reason", noShape)
 	}
 	engineArgs, warnings := config.VMEngine.Args(share.guestPath(modelPath), share.guestPath(staged.MmprojPath),

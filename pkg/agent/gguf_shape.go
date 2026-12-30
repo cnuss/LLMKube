@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
 	"syscall"
@@ -56,6 +57,39 @@ type attentionShape struct {
 	// (gguf.TokenEmbeddingTensorName), which only a header's tensor index
 	// gives; 0 for a status.
 	TokenEmbeddingBytes uint64
+
+	// SlidingWindow is the header's sliding-window attention width in
+	// tokens; 0 for a status, and for an architecture whose llama.cpp loader
+	// sets the width in code rather than reading it from the file.
+	SlidingWindow uint64
+}
+
+// contextCheckpointBytes is the most one llama-server context checkpoint of
+// a sequence holds (llama_state_seq_get_size_ext with
+// LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY, llama.cpp b11854): a hybrid model's
+// recurrent state, plus, for a sliding-window model, the SWA cache's cells
+// the window still sees, at most SlidingWindow of them
+// (llama_kv_cache::state_write skips the cells is_masked_swa masks). The SWA
+// part charges every KV layer at the window, which over-charges the full
+// attention layers a model interleaves; their cache is not in a checkpoint.
+// It is 0 for a model whose checkpoints the shape cannot size, and for one
+// llama-server makes none for.
+func (s attentionShape) contextCheckpointBytes(cacheTypeK, cacheTypeV string) uint64 {
+	checkpointBytes := s.RecurrentStatePerSeq
+	if s.SlidingWindow > 0 && s.SlidingWindow <= math.MaxInt32 {
+		window := EstimateModelMemoryWithOptions(0, s.LayerCount, s.EmbeddingSize, int(s.SlidingWindow),
+			EstimateOptions{
+				CacheTypeK: cacheTypeK, CacheTypeV: cacheTypeV,
+				HeadCount: s.HeadCount, HeadCountKV: s.HeadCountKV,
+				KeyLength: s.KeyLength, ValueLength: s.ValueLength,
+				KVHeadLayers: s.KVHeadLayers,
+			})
+		if checkpointBytes+window.KVCacheBytes < checkpointBytes {
+			return 0
+		}
+		checkpointBytes += window.KVCacheBytes
+	}
+	return checkpointBytes
 }
 
 // known reports whether the shape can size a KV cache at all: without a
@@ -102,6 +136,7 @@ func shapeFromParsed(f *gguf.GGUFFile) attentionShape {
 	}
 	s.KVHeadLayers, s.RecurrentStatePerSeq = gguf.KVLayout(f)
 	s.TokenEmbeddingBytes, _ = f.TensorDataBytes(gguf.TokenEmbeddingTensorName)
+	s.SlidingWindow = f.SlidingWindow()
 	return s
 }
 

@@ -780,6 +780,10 @@ func (f *GGUFFile) KeyLength() uint64 { return f.attentionScalar("key_length") }
 // ValueLength returns the per-head value dimension.
 func (f *GGUFFile) ValueLength() uint64 { return f.attentionScalar("value_length") }
 
+// SlidingWindow returns the sliding-window attention width in tokens
+// (llama.cpp's n_swa), 0 when the file sets none.
+func (f *GGUFFile) SlidingWindow() uint64 { return f.attentionScalar("sliding_window") }
+
 // License returns the license identifier from the GGUF metadata.
 func (f *GGUFFile) License() string {
 	v, ok := f.GetMetadata("general.license")
