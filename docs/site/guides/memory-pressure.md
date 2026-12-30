@@ -114,8 +114,13 @@ the guard, the watchdog picks a target by these rules, in order:
 
 1. **Safety floor.** With one managed process or none, nothing is evicted:
    a single-tenant Mac should not be emptied by its own watchdog.
-2. **Only llama-server.** oMLX and Ollama run as shared daemons that the
-   agent does not own, so stopping them this way frees no per-model memory.
+2. **Only engines the agent owns.** Every engine whose process the agent
+   started or adopted is a candidate: llama-server, natively or under
+   `spec.executor: vz`, a MetalRuntime binary or image, mlx-server,
+   vllm-swift and TensorFold. A model in a shared daemon is not: oMLX,
+   Ollama and a MetalRuntime with `spec.daemon` keep running when one of
+   their models is stopped, so stopping it this way frees no memory the
+   watchdog can count on.
 3. **Opt-outs.** Services with `spec.evictionProtection: true` are skipped.
 4. **Lowest `spec.priority`.** The same scale used for GPU scheduling, from
    lowest to highest: `batch`, `low`, `normal`, `high`, `critical`.

@@ -27,20 +27,20 @@ import (
 // These are distinct rather than collapsed into one because they imply
 // different operator actions: floor means "this is single-tenant by
 // design," all_protected means "review your evictionProtection settings,"
-// runtime_ineligible means "no llama-server workloads on this agent."
+// runtime_ineligible means "every workload here is a model in a shared
+// daemon."
 // no managed processes at all
 const SkipReasonEmpty = "empty"
 
 // safety floor: refused to evict the last managed process
 const SkipReasonFloor = "floor"
 
-// at least one llama-server process exists, but every one has
+// at least one engine the agent owns exists, but every one has
 // EvictionProtection=true so none are eligible
 const SkipReasonAllProtected = "all_protected"
 
-// every managed process is on a shared daemon (oMLX/Ollama) the agent
-// does not own at the OS level, so killing them via this code path would
-// have no effect on memory
+// every managed process is a model in a shared daemon (oMLX, Ollama, a
+// daemon MetalRuntime) whose process the agent does not stop with it
 const SkipReasonRuntimeIneligible = "runtime_ineligible"
 
 // pickEvictionTarget returns the process that should be evicted first under
@@ -51,14 +51,15 @@ const SkipReasonRuntimeIneligible = "runtime_ineligible"
 //     (nil, "floor"). Killing the last workload helps no one and would
 //     surprise a single-tenant operator who installed LLMKube to run one
 //     big model. The floor counts ALL managed processes (including
-//     protected and non-llama-server entries) on purpose so the rule is
+//     protected and shared-daemon entries) on purpose so the rule is
 //     simple and predictable.
-//  2. Skip non-llama-server processes. oMLX and Ollama use shared daemons
-//     where the agent does not own the actual process lifecycle, so evicting
-//     them via this code path would have no effect on memory. A runtime
-//     outside the agent's cgroup (runsOutsideAgentCgroup) is skipped
-//     whatever its ModelID: it uses none of the cgroup memory the watchdog
-//     reads on Linux.
+//  2. Skip a model in a shared daemon (engineInSharedDaemon): oMLX,
+//     Ollama, and a MetalRuntime with spec.daemon. Stopping one unloads the
+//     model and leaves the daemon's process running, and Ollama's memory is
+//     not in the agent's cgroup the watchdog reads on Linux. Every engine
+//     whose process the agent spawned or adopted is a candidate: llama-server
+//     native or under spec.executor vz, a MetalRuntime binary or image, and
+//     the other runtimes that start one process per service.
 //  3. Skip processes with EvictionProtection=true so users can opt
 //     individual workloads out of eviction.
 //  4. Lowest InferenceService.Spec.Priority wins (batch < low < normal <
@@ -70,9 +71,10 @@ const SkipReasonRuntimeIneligible = "runtime_ineligible"
 //     across runs and the most recently started process gets the benefit of
 //     the doubt.
 //
-// Returns (nil, "all_protected") when every managed process is either
-// non-llama-server or has EvictionProtection=true. Returns (nil, "empty")
-// when the input map is empty or nil.
+// Returns (nil, "runtime_ineligible") when every managed process is a model
+// in a shared daemon, (nil, "all_protected") when every other one has
+// EvictionProtection=true, and (nil, "empty") when the input map is empty or
+// nil.
 func pickEvictionTarget(processes map[string]*ManagedProcess, footprints map[string]uint64) (*ManagedProcess, string) {
 	if len(processes) == 0 {
 		return nil, SkipReasonEmpty
@@ -84,27 +86,22 @@ func pickEvictionTarget(processes map[string]*ManagedProcess, footprints map[str
 		return nil, SkipReasonFloor
 	}
 
-	// Two-pass filter so we can distinguish "no llama-server workloads"
+	// Two-pass filter so we can distinguish "only shared-daemon models"
 	// from "all workloads opted out": the first surfaces a runtime/config
 	// problem, the second surfaces a settings problem the operator can fix.
-	llamaServer := make([]*ManagedProcess, 0, len(processes))
+	ownedEngines := make([]*ManagedProcess, 0, len(processes))
 	for _, p := range processes {
-		if p == nil {
-			continue
-		}
-		// Rule 2: only llama-server processes are managed at the OS level.
-		// oMLX and Ollama set ModelID to a non-empty value because the agent
-		// uses model IDs (not PIDs) to unload them on the shared daemon.
-		if p.ModelID == "" && !runsOutsideAgentCgroup(p.Runtime) {
-			llamaServer = append(llamaServer, p)
+		// Rule 2: only an engine whose process the agent owns.
+		if p != nil && !engineInSharedDaemon(p) {
+			ownedEngines = append(ownedEngines, p)
 		}
 	}
-	if len(llamaServer) == 0 {
+	if len(ownedEngines) == 0 {
 		return nil, SkipReasonRuntimeIneligible
 	}
 
-	candidates := make([]*ManagedProcess, 0, len(llamaServer))
-	for _, p := range llamaServer {
+	candidates := make([]*ManagedProcess, 0, len(ownedEngines))
+	for _, p := range ownedEngines {
 		// Rule 3: respect per-workload opt-out.
 		if p.EvictionProtection {
 			continue
@@ -133,6 +130,16 @@ func pickEvictionTarget(processes map[string]*ManagedProcess, footprints map[str
 	})
 
 	return candidates[0], ""
+}
+
+// engineInSharedDaemon reports whether p is a model loaded into a daemon that
+// serves other models too (oMLX, Ollama, a MetalRuntime with spec.daemon):
+// stopping p unloads the model, and the daemon's process keeps running.
+func engineInSharedDaemon(p *ManagedProcess) bool {
+	if p.Runtime == runtimeOMLX || runsOutsideAgentCgroup(p.Runtime) {
+		return true
+	}
+	return p.MetalRuntime != nil && p.MetalRuntime.Daemon
 }
 
 // managedProcessFootprintKey returns the key used to look up a process's

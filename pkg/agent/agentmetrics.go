@@ -149,8 +149,8 @@ var (
 				"processes hold under 50% of system memory), 'floor' (would have left " +
 				"zero managed processes), 'all_protected' (every candidate has " +
 				"EvictionProtection=true), 'empty' (no managed processes), " +
-				"'runtime_ineligible' (every managed process is on a shared daemon, " +
-				"such as oMLX or Ollama, that the agent does not own).",
+				"'runtime_ineligible' (every managed process is a model in a shared daemon, " +
+				"such as oMLX, Ollama or a daemon MetalRuntime, that the agent does not own).",
 		},
 		[]string{"reason"},
 	)
