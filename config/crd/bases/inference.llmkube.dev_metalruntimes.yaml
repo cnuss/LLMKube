@@ -120,6 +120,23 @@ spec:
                   exec probes run with. Values are literal.
                 maxProperties: 64
                 type: object
+              executors:
+                description: |-
+                  Executors are the InferenceService spec.executor values the engine
+                  runs under. A service whose spec.executor (native when unset) is not
+                  listed is refused with ExecutorNotSupportedByRuntime. Unset leaves the
+                  choice to the agent, which runs a MetalRuntime service with executor
+                  native only and refuses vz with ExecutorNotAvailable; listing vz does
+                  not change that until the agent runs MetalRuntimes in a VM.
+                items:
+                  enum:
+                  - native
+                  - vz
+                  type: string
+                maxItems: 2
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
               lifecycle:
                 description: |-
                   Lifecycle holds the hooks the agent runs, as the kubelet runs a

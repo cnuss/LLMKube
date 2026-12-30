@@ -383,6 +383,11 @@ const (
 	// or the runtime has no VM image yet.
 	ReasonExecutorNotAvailable string = "ExecutorNotAvailable"
 
+	// ReasonExecutorNotSupportedByRuntime is set when the service's
+	// MetalRuntime lists spec.executors and the service's spec.executor
+	// (native when unset) is not among them.
+	ReasonExecutorNotSupportedByRuntime string = "ExecutorNotSupportedByRuntime"
+
 	// ReasonMetalRuntimeNeedsImage is set when the service's MetalRuntime sets
 	// neither binary nor daemon, so its engine is the service's spec.image,
 	// and the service sets no spec.image.
@@ -434,6 +439,7 @@ var MetalAgentRefusalReasons = []string{
 	ReasonDeviceInUse,
 	ReasonProbeOverrideRejected,
 	ReasonExecutorNotAvailable,
+	ReasonExecutorNotSupportedByRuntime,
 	ReasonMetalRuntimeNeedsImage,
 	ReasonImagePlatformNotAvailable,
 	ReasonStartFailed,

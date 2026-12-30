@@ -1894,13 +1894,20 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 }
 
 // runtimeExecutor returns the executor of runtime, or refuses the start with
-// RuntimeNotAvailable when there is none. A runtime that names a MetalRuntime
+// RuntimeNotAvailable when there is none, and with
+// ExecutorNotSupportedByRuntime when runtime's MetalRuntime does not list the
+// service's spec.executor. A runtime that names a MetalRuntime
 // also returns the MetalRuntime, resolved on this host, and the probes it
 // starts under (metalRuntimeForStart); running is whether an engine for key
 // runs now.
 func (a *MetalAgent) runtimeExecutor(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, running bool, runtime string,
 ) (ProcessExecutor, *resolvedMetalRuntime, *metalRuntimeProbes, error) {
+	if inferencev1alpha1.IsMetalRuntimeName(runtime) {
+		if err := a.refuseUnsupportedExecutor(ctx, isvc); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	if isVZExecutor(isvc) {
 		if refusal := a.vzExecutorRefusal(runtime); refusal != "" {
 			return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)

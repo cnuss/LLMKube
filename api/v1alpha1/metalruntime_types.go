@@ -71,6 +71,19 @@ type MetalRuntimeSpec struct {
 	// +optional
 	Args []string `json:"args,omitempty"`
 
+	// Executors are the InferenceService spec.executor values the engine
+	// runs under. A service whose spec.executor (native when unset) is not
+	// listed is refused with ExecutorNotSupportedByRuntime. Unset leaves the
+	// choice to the agent, which runs a MetalRuntime service with executor
+	// native only and refuses vz with ExecutorNotAvailable; listing vz does
+	// not change that until the agent runs MetalRuntimes in a VM.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:items:Enum=native;vz
+	// +listType=set
+	// +optional
+	Executors []string `json:"executors,omitempty"`
+
 	// Daemon is a server the operator runs, which serves every model loaded
 	// into it. The agent starts no process for it: lifecycle.postStart loads
 	// each InferenceService's model and lifecycle.preStop unloads it. For a

@@ -1820,6 +1820,11 @@ func (in *MetalRuntimeSpec) DeepCopyInto(out *MetalRuntimeSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.Executors != nil {
+		in, out := &in.Executors, &out.Executors
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Daemon != nil {
 		in, out := &in.Daemon, &out.Daemon
 		*out = new(MetalRuntimeDaemon)

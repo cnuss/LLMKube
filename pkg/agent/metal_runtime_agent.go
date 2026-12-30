@@ -26,6 +26,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -243,6 +245,32 @@ func (a *MetalAgent) metalRuntimeForStart(
 	}
 	probes := effectiveMetalRuntimeProbes(*rt, isvc)
 	return rt, &probes, nil
+}
+
+// serviceExecutor is isvc's spec.executor, native when unset.
+func serviceExecutor(isvc *inferencev1alpha1.InferenceService) string {
+	if isvc.Spec.Executor == "" {
+		return inferencev1alpha1.ExecutorNative
+	}
+	return isvc.Spec.Executor
+}
+
+// refuseUnsupportedExecutor refuses, with ExecutorNotSupportedByRuntime, a
+// start of a MetalRuntime service whose spec.executor its MetalRuntime's
+// spec.executors does not list, or returns nil. A MetalRuntime that lists
+// none, or that does not resolve, is left to the start's other checks.
+func (a *MetalAgent) refuseUnsupportedExecutor(ctx context.Context, isvc *inferencev1alpha1.InferenceService) error {
+	rt, err := a.metalRuntimeOf(isvc)
+	if err != nil || rt == nil || len(rt.Spec.Executors) == 0 {
+		return nil
+	}
+	executor := serviceExecutor(isvc)
+	if slices.Contains(rt.Spec.Executors, executor) {
+		return nil
+	}
+	return a.refuseStart(ctx, isvc, EventReasonExecutorNotSupportedByRuntime, fmt.Sprintf(
+		"spec.executor %q is not an executor MetalRuntime %q runs its engine under (spec.executors [%s]); "+
+			"set spec.executor to one it lists", executor, rt.Name, strings.Join(rt.Spec.Executors, ", ")))
 }
 
 // metalRuntimeServedModelName is the model a service of rt is told to serve

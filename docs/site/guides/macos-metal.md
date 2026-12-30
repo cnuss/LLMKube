@@ -1158,6 +1158,16 @@ spec:
   since a probe from an InferenceService may probe only the engine's port.
   `spec.startupTimeout` applies when there is no startup override. An
   InferenceService cannot override `lifecycle` yet.
+- `spec.executor` stays the service's choice, as `runtimeClassName` is a
+  Pod's. A MetalRuntime whose engine runs only one way says so in its
+  optional `spec.executors`, a set of `native` and `vz`: a darwin-native
+  binary, for example, sets `executors: [native]`. A service whose
+  `spec.executor` (`native` when unset) is not listed is refused before
+  anything starts, with `ExecutorNotSupportedByRuntime` naming the service's
+  executor and the list. With no list, the agent decides: it runs a
+  MetalRuntime service with `executor: native` and refuses `executor: vz`
+  with `ExecutorNotAvailable`, since the VM runs runtime llamacpp only.
+  Listing `vz` does not change that yet.
 - `spec.resources.memory`, when set, is the service's memory charge in place
   of the MetalRuntime's `memory`; the agent ignores it for every other Metal
   runtime.
