@@ -1759,7 +1759,8 @@ On a Metal InferenceService (`kubectl describe inferenceservice <name>`):
   `EndpointNameConflict`, `ModelSourceNotAllowed`, `ServiceNameTooLong`,
   `ModelDigestMismatch`, `ModelDownloadTooLarge`, `ModelDownloadNoSpace`, `SourceSecretNotAllowed`,
   `RuntimeNotAvailable`, `RuntimeCannotServeSource`, `DeviceInUse`, `ProbeOverrideRejected`,
-  `MetalRuntimeNeedsImage`, `ImagePlatformNotAvailable`, `SourceSecretUnlabeled`, `StartFailed`,
+  `MetalRuntimeNeedsImage`, `ImagePlatformNotAvailable`, `ExecutorNotSupportedByRuntime`,
+  `SourceSecretUnlabeled`, `StartFailed`,
   `EngineExited`
   (Warning).
 

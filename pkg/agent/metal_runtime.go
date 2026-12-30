@@ -228,6 +228,9 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	if err := checkPlaceholders("spec.args", spec.Args, argsPlaceholderNames); err != nil {
 		return err
 	}
+	if err := validateMetalRuntimeExecutors(spec.Executors); err != nil {
+		return err
+	}
 	for i, route := range spec.Routes {
 		if err := validateMetalRuntimeRoute(route); err != nil {
 			return fmt.Errorf("spec.routes[%d]: %w", i, err)
@@ -254,6 +257,21 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 		return err
 	}
 	return validateLifecycleHandler(lifecycleHookPreStop, rt.PreStop)
+}
+
+// validateMetalRuntimeExecutors refuses a spec.executors the CRD would: an
+// executor other than native and vz, or one listed twice.
+func validateMetalRuntimeExecutors(executors []string) error {
+	for i, executor := range executors {
+		if executor != inferencev1alpha1.ExecutorNative && executor != inferencev1alpha1.ExecutorVZ {
+			return fmt.Errorf("spec.executors[%d] %q must be %q or %q", i, executor,
+				inferencev1alpha1.ExecutorNative, inferencev1alpha1.ExecutorVZ)
+		}
+		if slices.Contains(executors[:i], executor) {
+			return fmt.Errorf("spec.executors lists %q twice", executor)
+		}
+	}
+	return nil
 }
 
 // checkPlaceholders refuses a template element carrying a placeholder not in

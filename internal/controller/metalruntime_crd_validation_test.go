@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
@@ -99,6 +100,32 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
 		Expect(mr.Spec.StartupProbe.TCPSocket.Port).To(BeNil())
 		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
+	It("admits the executors the engine runs under", func() {
+		spec := binarySpec()
+		spec.Executors = []string{inferencev1alpha1.ExecutorNative, inferencev1alpha1.ExecutorVZ}
+		mr := newMetalRuntime("with-executors", spec)
+		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+		Expect(mr.Spec.Executors).To(Equal([]string{"native", "vz"}))
+		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
+	// The typed client omits an empty list, so it is sent as JSON.
+	It("rejects an empty executor list", func() {
+		mr := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": inferencev1alpha1.GroupVersion.String(),
+			"kind":       "MetalRuntime",
+			"metadata":   map[string]any{"name": "mr-executors-empty", "namespace": "default"},
+			"spec": map[string]any{
+				"binary":    "strata",
+				"executors": []any{},
+				"memory":    map[string]any{"residentBytes": "1Gi"},
+			},
+		}}
+		err := k8sClient.Create(ctx, mr)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.executors"))
 	})
 
 	It("admits a route the engine serves", func() {
@@ -186,6 +213,12 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		{"a route with a PUT method", "mr-route-put", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Routes = []inferencev1alpha1.MetalRuntimeRoute{{Method: "PUT", Path: "/v1/systemone"}}
 		}, "spec.routes[0].method"},
+		{"an unknown executor", "mr-executor-unknown", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Executors = []string{"docker"}
+		}, "spec.executors[0]"},
+		{"an executor listed twice", "mr-executor-twice", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Executors = []string{"native", "native"}
+		}, "spec.executors[1]: Duplicate value"},
 		{"a zero grace period", "mr-grace-zero", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			zero := int64(0)
 			s.TerminationGracePeriodSeconds = &zero

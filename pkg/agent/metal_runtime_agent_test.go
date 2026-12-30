@@ -836,3 +836,46 @@ func TestEnsureProcess_LayaHailo10hStartsWithItsRoute(t *testing.T) {
 		t.Errorf("args = %q, %v; want %q", args, err, want)
 	}
 }
+
+// TestEnsureProcess_MetalRuntimeExecutors: a MetalRuntime that lists
+// spec.executors refuses a service whose spec.executor (native when unset) it
+// does not list, before any VM check; one that lists none leaves vz to the
+// agent, which refuses it with ExecutorNotAvailable.
+func TestEnsureProcess_MetalRuntimeExecutors(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		executors []string
+		executor  string
+		reason    string
+		want      string
+	}{
+		{"vz on a native-only engine", []string{"native"}, "vz", EventReasonExecutorNotSupportedByRuntime,
+			`spec.executor "vz" is not an executor MetalRuntime "fake" runs its engine under (spec.executors [native])`},
+		{"the native default on a vz-only engine", []string{"vz"}, "", EventReasonExecutorNotSupportedByRuntime,
+			`spec.executor "native" is not an executor MetalRuntime "fake" runs its engine under (spec.executors [vz])`},
+		{"vz with no list", nil, "vz", EventReasonExecutorNotAvailable, "runs runtime llamacpp only"},
+		{"vz on an engine that lists it", []string{"native", "vz"}, "vz", EventReasonExecutorNotAvailable,
+			"runs runtime llamacpp only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc := metalRuntimeISVC("svc", "fake")
+			isvc.Spec.Executor = tc.executor
+			mr := testMetalRuntime("fake", "fake-engine", "--port", "{port}")
+			mr.Spec.Executors = tc.executors
+			a, ex, _ := metalRuntimeAgent(t, isvc, refusalModel(), mr)
+			err := a.ensureProcess(context.Background(), isvc)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), tc.want) ||
+				ex.starts != 0 {
+				t.Fatalf("err = %v starts = %d, want %s: %s", err, ex.starts, tc.reason, tc.want)
+			}
+		})
+	}
+
+	isvc := metalRuntimeISVC("svc", "fake")
+	mr := testMetalRuntime("fake", "fake-engine", "--port", "{port}")
+	mr.Spec.Executors = []string{inferencev1alpha1.ExecutorNative}
+	a, ex, _ := metalRuntimeAgent(t, isvc, refusalModel(), mr)
+	if err := a.ensureProcess(context.Background(), isvc); err != nil || ex.starts != 1 {
+		t.Fatalf("err = %v starts = %d, want the native default to start on a native engine", err, ex.starts)
+	}
+}

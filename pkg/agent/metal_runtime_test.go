@@ -184,6 +184,16 @@ func TestValidateMetalRuntimeSpec_Errors(t *testing.T) {
 			s.Lifecycle.PreStop = nil
 			return s
 		}(), "a daemon needs lifecycle.postStart"},
+		{"an unknown executor", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.Executors = []string{"docker"}
+			return s
+		}(), `spec.executors[0] "docker"`},
+		{"an executor listed twice", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.Executors = []string{"native", "native"}
+			return s
+		}(), `lists "native" twice`},
 		{"binary and daemon", func() inferencev1alpha1.MetalRuntimeSpec {
 			s := daemon()
 			s.Binary = "fake-engine"
