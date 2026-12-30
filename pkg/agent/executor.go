@@ -522,7 +522,8 @@ func (e *MetalExecutor) ensureModel(
 ) (string, error) {
 	localPath := modelCacheSlot(e.modelStorePath, name, source)
 	if !isLocalModelSource(source) {
-		if err := e.ensureDownloadedFile(ctx, source, localPath, secretRef, expectedSHA256); err != nil {
+		if err := e.ensureDownloadedFile(ctx, source, localPath, filepath.Dir(localPath), secretRef,
+			expectedSHA256); err != nil {
 			return "", err
 		}
 		return localPath, nil
@@ -547,9 +548,11 @@ func (e *MetalExecutor) ensureModel(
 // same source is already there. localPath is written only by this agent, so it
 // is examined with Lstat and anything other than a regular file there (a
 // planted symlink above all) is refused rather than followed and loaded. With
-// no expectedSHA256 a cached copy is trusted by its presence.
+// no expectedSHA256 a cached copy is trusted by its presence. With one, a file
+// with that recorded digest under modelStoreDir, the Model's directory in the
+// model store, is placed at localPath instead of a download.
 func (e *MetalExecutor) ensureDownloadedFile(
-	ctx context.Context, source, localPath string, secretRef sourceSecretKey, expectedSHA256 string,
+	ctx context.Context, source, localPath, modelStoreDir string, secretRef sourceSecretKey, expectedSHA256 string,
 ) error {
 	info, statErr := os.Lstat(localPath)
 	if statErr == nil && !info.Mode().IsRegular() {
@@ -584,6 +587,10 @@ func (e *MetalExecutor) ensureDownloadedFile(
 
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 		return fmt.Errorf("failed to create model directory: %w", err)
+	}
+	if expectedSHA256 != "" && e.placeReusableModelFile(modelStoreDir, localPath, expectedSHA256) {
+		e.stampSource(localPath, source)
+		return nil
 	}
 
 	e.logger.Infow("downloading model", "source", source, "destination", localPath)

@@ -143,7 +143,8 @@ func (e *MetalExecutor) stageModelFiles(ctx context.Context, config ExecutorConf
 	for _, name := range plan.Files {
 		localPath := filepath.Join(dir, filepath.FromSlash(name))
 		digest := string(set.DigestsByStagedName[name])
-		if err := e.ensureDownloadedFile(ctx, plan.FetchURL(name, base), localPath, config.SourceSecret, digest); err != nil {
+		if err := e.ensureDownloadedFile(ctx, plan.FetchURL(name, base), localPath,
+			filepath.Join(e.modelStorePath, config.ModelName), config.SourceSecret, digest); err != nil {
 			return stagedModelFiles{}, fmt.Errorf("stage %s: %w", name, err)
 		}
 	}
