@@ -114,7 +114,7 @@ func testImage(t *testing.T, platform v1.Platform, config v1.Config, layers ...v
 // images is keyed by platformString.
 func testIndex(t *testing.T, images map[string]v1.Image, order []v1.Platform) v1.ImageIndex {
 	t.Helper()
-	var addenda []mutate.IndexAddendum
+	addenda := make([]mutate.IndexAddendum, 0, len(order))
 	for _, platform := range order {
 		p := platform
 		addenda = append(addenda, mutate.IndexAddendum{Add: images[platformString(p)],

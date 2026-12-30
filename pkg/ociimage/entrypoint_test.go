@@ -44,7 +44,8 @@ func TestArgvIsTheEntrypointWithArgsOrCmd(t *testing.T) {
 		t.Fatalf("Argv(nil) = %v, want %v", got, want)
 	}
 	args := []string{"--port", "8080"}
-	if got, want := image.Argv(args), []string{"/usr/local/bin/engine", "serve", "--port", "8080"}; !slices.Equal(got, want) {
+	want := []string{"/usr/local/bin/engine", "serve", "--port", "8080"}
+	if got := image.Argv(args); !slices.Equal(got, want) {
 		t.Fatalf("Argv(args) = %v, want %v: args replace Cmd", got, want)
 	}
 	cmdOnly := &UnpackedImage{Config: v1.Config{Cmd: []string{"/bin/engine"}}}

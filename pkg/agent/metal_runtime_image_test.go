@@ -127,10 +127,10 @@ func hostEngineImage(t *testing.T, body string) v1.Image {
 	}, map[string]string{"usr/local/bin/engine": "#!/bin/sh\n" + body, "srv/README": "workdir"})
 }
 
-// imageMetalRuntime is a MetalRuntime named name with no binary and no
-// daemon, whose engine is each service's spec.image.
-func imageMetalRuntime(name string, args ...string) *inferencev1alpha1.MetalRuntime {
-	return testMetalRuntime(name, "", args...)
+// imageMetalRuntime is a MetalRuntime named metalRuntime with no binary and
+// no daemon, whose engine is each service's spec.image.
+func imageMetalRuntime(metalRuntime string, args ...string) *inferencev1alpha1.MetalRuntime {
+	return testMetalRuntime(metalRuntime, "", args...)
 }
 
 // TestMetalRuntimeStartProcess_RunsTheImageEntrypoint: a service with an
@@ -331,7 +331,8 @@ func TestEnsureProcess_BuiltInRuntimesIgnoreSpecImage(t *testing.T) {
 
 	vz := &inferencev1alpha1.InferenceService{Spec: inferencev1alpha1.InferenceServiceSpec{
 		Image: "registry.example/engine:1", Executor: inferencev1alpha1.ExecutorVZ}}
-	daemon := &resolvedMetalRuntime{Spec: inferencev1alpha1.MetalRuntimeSpec{Daemon: &inferencev1alpha1.MetalRuntimeDaemon{}}}
+	daemon := &resolvedMetalRuntime{Spec: inferencev1alpha1.MetalRuntimeSpec{
+		Daemon: &inferencev1alpha1.MetalRuntimeDaemon{}}}
 	if got := metalRuntimeEngineImage(vz, &resolvedMetalRuntime{}); got != "" {
 		t.Fatalf("metalRuntimeEngineImage(vz) = %q, want none: a VM runs spec.image", got)
 	}
