@@ -85,6 +85,11 @@ type MemoryEstimate struct {
 	// (withVMGuestMemory), included in TotalBytes; zero for a native engine.
 	VMGuestBytes uint64
 
+	// VMRootFilesystemBytes is the guest memory a spec.executor vz
+	// service's image root filesystem takes on top of VMGuestBytes
+	// (withVMGuestMemory), included in TotalBytes.
+	VMRootFilesystemBytes uint64
+
 	// KVCacheNotCounted, when set, says why TotalBytes holds no KV-cache
 	// term although the service asks for more than the default context:
 	// the attention shape was in neither the Model status nor a GGUF

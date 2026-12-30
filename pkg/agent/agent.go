@@ -398,7 +398,10 @@ type MetalAgent struct {
 	// vmKernelDir and vmKernel are where VMExecutor extracts the guest kernel
 	// and the kernel it extracts; removeStaleVMKernels keeps that one, and the
 	// API Remoting host libraries of this agent's payload.
-	vmKernelDir    string
+	vmKernelDir string
+	// vmImageStore is the VM executor's image store, which records what each
+	// image reference last resolved to; "" without a VM executor.
+	vmImageStore   string
 	vmKernel       *vm.EmbeddedFile
 	registry       *ServiceRegistry
 	processes      map[string]*ManagedProcess // namespacedName -> process
@@ -2721,7 +2724,10 @@ func (a *MetalAgent) checkMemoryAdmission(
 	if err != nil {
 		return MemoryEstimate{}, contextSize, a.failModelEstimate(ctx, isvc, model, err)
 	}
-	estimate = withVMGuestMemory(estimate, isvc)
+	estimate = a.withVMGuestMemory(estimate, isvc)
+	if refusal := a.vmGPUWindowRefusal(isvc, model, estimate); refusal != "" {
+		return estimate, contextSize, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
+	}
 	a.sizeProbes.forget(types.NamespacedName{Namespace: isvc.Namespace, Name: isvc.Name}.String())
 	memoryEstimatedBytes.WithLabelValues(isvc.Name, isvc.Namespace).Set(float64(estimate.TotalBytes))
 

@@ -26,13 +26,6 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// defaultSharedMemoryWindowBytes is the host-visible window guest-mappable
-// blobs live in, which llama.cpp's API Remoting maps every buffer into, the
-// weights included. A 12 or 16 GiB window was longer than the PCI BAR VZ
-// gave it on an M6 with macOS 27.3 (Linux: "vp_get_shm_region: bar shorter
-// than cap offset+len", then -host_visible); 8 GiB works.
-const defaultSharedMemoryWindowBytes = 8 << 30
-
 // deviceCapset is one capset GET_CAPSET_INFO reports.
 type deviceCapset struct {
 	id, maxVersion, maxBytes uint32
@@ -161,7 +154,7 @@ func newMetalGPUDevice(log func(string), hostLibraryDir string, sharedMemoryByte
 		deviceQueue:       deviceQueue,
 		executor:          executor,
 		apir:              newAPIRServer(executor, openPuregoAPIRBackendLibrary(hostLibraryDir), log),
-		sharedMemoryBytes: cmp.Or(sharedMemoryBytes, defaultSharedMemoryWindowBytes),
+		sharedMemoryBytes: cmp.Or(sharedMemoryBytes, uint64(SharedMemoryWindowBytes)),
 		log:               log,
 		fenceRings:        map[uint64][]*pendingFence{},
 	}

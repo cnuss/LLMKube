@@ -62,6 +62,32 @@ const (
 	llamaCppImageSource   = "https://github.com/ggml-org/llama.cpp"
 )
 
+// SharedMemoryWindowBytes is the Metal GPU device's host-visible window
+// guest-mappable blobs live in, which llama.cpp's API Remoting maps every
+// buffer into, the weights included. A 12 or 16 GiB window was longer than
+// the PCI BAR VZ gave it on an M6 with macOS 27.3 (Linux:
+// "vp_get_shm_region: bar shorter than cap offset+len", then
+// -host_visible); 8 GiB works.
+const SharedMemoryWindowBytes = 8 << 30
+
+// llamaCppImageRepository is upstream's llama.cpp image repository.
+const llamaCppImageRepository = "ghcr.io/ggml-org/llama.cpp"
+
+// IsUpstreamLlamaCppImage reports whether an image is one of upstream's
+// llama.cpp images, which reach the GPU through API Remoting: by its
+// org.opencontainers.image.source label when its config is known, or by
+// its repository before any VM on this host has resolved it.
+func IsUpstreamLlamaCppImage(reference string, labels map[string]string, configKnown bool) bool {
+	if configKnown {
+		return strings.TrimSuffix(labels[ociImageSourceLabel], ".git") == llamaCppImageSource
+	}
+	repository, _, _ := strings.Cut(reference, "@")
+	if slash := strings.LastIndex(repository, "/"); strings.LastIndex(repository, ":") > slash {
+		repository = repository[:strings.LastIndex(repository, ":")]
+	}
+	return repository == llamaCppImageRepository
+}
+
 // LlamaCppBuild is the llama.cpp build a pair of API Remoting libraries
 // comes from.
 type LlamaCppBuild struct {
@@ -145,7 +171,7 @@ func RemoveStaleAPIRHostLibraries(dir string, current *APIRPayload) []error {
 // since it would load a backend whose wire format differs. Any other image
 // brings its own GPU backend, as the mtlv image does.
 func (p *APIRPayload) UsesAPIR(reference string, labels map[string]string) (bool, error) {
-	if strings.TrimSuffix(labels[ociImageSourceLabel], ".git") != llamaCppImageSource {
+	if !IsUpstreamLlamaCppImage(reference, labels, true) {
 		return false, nil
 	}
 	revision := labels[ociImageRevisionLabel]

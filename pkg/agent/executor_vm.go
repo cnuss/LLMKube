@@ -233,6 +233,11 @@ type VMImageRefusedError struct {
 
 func (e *VMImageRefusedError) Error() string { return e.Message }
 
+// imageStore is the image store every VM shares.
+func (e *VMExecutor) imageStore() string {
+	return filepath.Join(e.vmStateDir, "images")
+}
+
 // serviceStateDir is one service's own VM directory.
 func (e *VMExecutor) serviceStateDir(config ExecutorConfig) string {
 	return filepath.Join(e.vmStateDir, "services", config.Namespace, config.Name)
@@ -245,7 +250,7 @@ func (e *VMExecutor) commandLine(config ExecutorConfig, kernelPath, modelDir, li
 	engineArgs []string) []string {
 	engine := config.VMEngine
 	args := []string{
-		"--image-store", filepath.Join(e.vmStateDir, "images"),
+		"--image-store", e.imageStore(),
 		"--state", e.serviceStateDir(config),
 		"--kernel", kernelPath,
 		"--image", engine.Image,
