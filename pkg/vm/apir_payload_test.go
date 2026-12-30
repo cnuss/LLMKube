@@ -151,3 +151,41 @@ func TestEnsureHostLibrariesKeepsTheirNames(t *testing.T) {
 		}
 	}
 }
+
+func TestIsUpstreamLlamaCppImage(t *testing.T) {
+	upstreamLabels := map[string]string{ociImageSourceLabel: llamaCppImageSource}
+	for _, c := range []struct {
+		reference   string
+		labels      map[string]string
+		configKnown bool
+		want        bool
+	}{
+		{"ghcr.io/ggml-org/llama.cpp:server-b11854", nil, false, true},
+		{"ghcr.io/ggml-org/llama.cpp:server-b11854@sha256:20c4", nil, false, true},
+		{"ghcr.io/ggml-org/llama.cpp@sha256:20c4", nil, false, true},
+		{"ghcr.io/defilantech/llmkube-llama-mtlv:b1b770d", nil, false, false},
+		{"registry.example:5000/llama.cpp:server", nil, false, false},
+		{"registry.example:5000/llama.cpp:server", upstreamLabels, true, true},
+		{"ghcr.io/ggml-org/llama.cpp:server-b11854", nil, true, false},
+	} {
+		if got := IsUpstreamLlamaCppImage(c.reference, c.labels, c.configKnown); got != c.want {
+			t.Errorf("IsUpstreamLlamaCppImage(%q, %v, %t) = %t, want %t", c.reference, c.labels, c.configKnown,
+				got, c.want)
+		}
+	}
+}
+
+func TestLastResolvedImage(t *testing.T) {
+	store := t.TempDir()
+	if _, ok := LastResolvedImage(store, "r:1"); ok {
+		t.Fatal("an unresolved reference has a record")
+	}
+	want := ResolvedImage{Digest: "sha256:aa", InitramfsBytes: 818500 << 10}
+	if err := RecordResolvedImage(store, "r:1", want); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := LastResolvedImage(store, "r:1"); !ok || got.Digest != want.Digest ||
+		got.InitramfsBytes != want.InitramfsBytes {
+		t.Errorf("record = %+v, %t; want %+v", got, ok, want)
+	}
+}

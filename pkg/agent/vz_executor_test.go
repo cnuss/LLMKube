@@ -28,6 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/internal/controller"
 	"github.com/defilantech/llmkube/pkg/enginecontainer"
@@ -161,15 +163,75 @@ func TestVMEngineArgsAreThePodArgs(t *testing.T) {
 }
 
 func TestWithVMGuestMemory(t *testing.T) {
+	a := &MetalAgent{}
 	native := MemoryEstimate{TotalBytes: 5 << 30}
-	if got := withVMGuestMemory(native, refusalISVC("svc")); got != native {
+	if got := a.withVMGuestMemory(native, refusalISVC("svc")); got != native {
 		t.Errorf("native estimate = %+v, want it unchanged", got)
 	}
 	isvc := vmISVC()
 	isvc.Spec.Resources = &inferencev1alpha1.InferenceResourceRequirements{Memory: "3Gi"}
-	got := withVMGuestMemory(native, isvc)
-	if want := uint64(3 << 30); got.VMGuestBytes != want || got.TotalBytes != 5<<30+want {
-		t.Errorf("VM estimate = %+v, want guest %d on top of the host-side 5 GiB", got, want)
+	got := a.withVMGuestMemory(native, isvc)
+	if want := uint64(3 << 30); got.VMGuestBytes != want ||
+		got.VMRootFilesystemBytes != unresolvedImageRootFilesystemBytes ||
+		got.TotalBytes != 5<<30+want+unresolvedImageRootFilesystemBytes {
+		t.Errorf("VM estimate = %+v, want guest %d and the unresolved-image root filesystem on top of the "+
+			"host-side 5 GiB", got, want)
+	}
+
+	a.vmImageStore = t.TempDir()
+	if err := vm.RecordResolvedImage(a.vmImageStore, vmEngineImage(isvc), vm.ResolvedImage{
+		Digest: "sha256:aa", InitramfsBytes: 818500 << 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = a.withVMGuestMemory(native, isvc)
+	if want := uint64(800 << 20); got.VMRootFilesystemBytes != want || got.TotalBytes != 5<<30+3<<30+want {
+		t.Errorf("VM estimate = %+v, want the recorded 818500 KiB initramfs rounded up to %d", got, want)
+	}
+}
+
+func TestVMGPUWindowRefusal(t *testing.T) {
+	a := &MetalAgent{}
+	model := refusalModel()
+	model.Spec.Hardware = &inferencev1alpha1.HardwareSpec{Accelerator: "metal"}
+	tooBig := MemoryEstimate{WeightsBytes: 6 << 30, KVCacheBytes: 3 << 30}
+	fits := MemoryEstimate{WeightsBytes: 5 << 30, KVCacheBytes: 1 << 30}
+
+	upstream := vmISVC()
+	upstream.Spec.Image = ""
+	refusal := a.vmGPUWindowRefusal(upstream, model, tooBig)
+	if !strings.Contains(refusal, formatMemory(9<<30)) ||
+		!strings.Contains(refusal, formatMemory(vm.SharedMemoryWindowBytes)) {
+		t.Errorf("refusal = %q, want it to name the 9 GiB the model needs and the window", refusal)
+	}
+	if refusal := a.vmGPUWindowRefusal(upstream, model, fits); refusal != "" {
+		t.Errorf("a model inside the window was refused: %q", refusal)
+	}
+
+	mtlv := vmISVC()
+	mtlv.Spec.Image = enginecontainer.LlamaCppMtlvImage
+	if refusal := a.vmGPUWindowRefusal(mtlv, model, tooBig); refusal != "" {
+		t.Errorf("the mtlv image, whose weights are GPU-only blobs, was refused: %q", refusal)
+	}
+	if refusal := a.vmGPUWindowRefusal(refusalISVC("svc"), model, tooBig); refusal != "" {
+		t.Errorf("a native engine was refused: %q", refusal)
+	}
+
+	mirrored := vmISVC()
+	mirrored.Spec.Image = "registry.example/llama.cpp:server-b11854"
+	if refusal := a.vmGPUWindowRefusal(mirrored, model, tooBig); refusal != "" {
+		t.Errorf("an unresolved image outside upstream's repository was refused: %q", refusal)
+	}
+	a.vmImageStore = t.TempDir()
+	if err := vm.RecordResolvedImage(a.vmImageStore, mirrored.Spec.Image, vm.ResolvedImage{
+		Digest: "sha256:aa", Config: v1.Config{Labels: map[string]string{
+			"org.opencontainers.image.source": "https://github.com/ggml-org/llama.cpp",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if refusal := a.vmGPUWindowRefusal(mirrored, model, tooBig); refusal == "" {
+		t.Error("a mirrored upstream image, by its recorded labels, was not refused")
 	}
 }
 
@@ -372,7 +434,9 @@ func TestComputeSpecHash_CoversEveryVMEngineField(t *testing.T) {
 func TestVZExecutorChargesGuestMemory(t *testing.T) {
 	model := refusalModel()
 	model.Status.Size = "4.0 GiB"
-	guest := uint64(3 << 30)
+	// The engine's 3 GiB, and the root filesystem of an image no VM here has
+	// resolved.
+	guest := uint64(3<<30) + unresolvedImageRootFilesystemBytes
 	charge := func(isvc *inferencev1alpha1.InferenceService) (admitted, reestimated uint64) {
 		t.Helper()
 		a, _, _ := refusalFixture(t, MetalAgentConfig{}, isvc, model)
@@ -395,5 +459,37 @@ func TestVZExecutorChargesGuestMemory(t *testing.T) {
 	}
 	if vmEstimate != nativeEstimate+guest {
 		t.Errorf("re-estimate: native %d, VM %d; want the VM to add %d", nativeEstimate, vmEstimate, guest)
+	}
+}
+
+// TestVZExecutorRefusesAModelOverTheGPUWindow: an upstream llama.cpp image's
+// service whose model does not fit the GPU window is refused at admission,
+// before the VM starts, with both sizes in its status.
+func TestVZExecutorRefusesAModelOverTheGPUWindow(t *testing.T) {
+	model := refusalModel()
+	model.Status.Size = "12.0 GiB"
+	model.Spec.Hardware = &inferencev1alpha1.HardwareSpec{Accelerator: "metal"}
+	isvc := vmISVC()
+	isvc.Spec.Image = ""
+	a, llama, _ := refusalFixture(t, MetalAgentConfig{}, isvc, model)
+	vmExec := &recordingExecutor{}
+	a.vmExecutor = vmExec
+
+	err := a.ensureProcess(context.Background(), isvc)
+	if err == nil || !strings.Contains(err.Error(), EventReasonExecutorNotAvailable) {
+		t.Fatalf("ensureProcess error = %v, want %s", err, EventReasonExecutorNotAvailable)
+	}
+	if llama.starts != 0 || vmExec.starts != 0 {
+		t.Errorf("starts: native %d, VM %d; want none", llama.starts, vmExec.starts)
+	}
+	got := &inferencev1alpha1.InferenceService{}
+	if gErr := a.config.K8sClient.Get(context.Background(),
+		types.NamespacedName{Name: "svc", Namespace: "default"}, got); gErr != nil {
+		t.Fatalf("get InferenceService: %v", gErr)
+	}
+	if got.Status.SchedulingStatus != EventReasonExecutorNotAvailable ||
+		!strings.Contains(got.Status.SchedulingMessage, formatMemory(vm.SharedMemoryWindowBytes)) {
+		t.Errorf("status = %q %q, want %s naming the window", got.Status.SchedulingStatus,
+			got.Status.SchedulingMessage, EventReasonExecutorNotAvailable)
 	}
 }

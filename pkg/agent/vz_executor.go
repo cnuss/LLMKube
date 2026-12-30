@@ -96,10 +96,7 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 		}
 		env = append(env, e.Name+"="+e.Value)
 	}
-	image := isvc.Spec.Image
-	if image == "" {
-		image = enginecontainer.LlamaCppVMImage
-	}
+	image := vmEngineImage(isvc)
 	metalGPU := model.Spec.Hardware != nil && model.Spec.Hardware.Accelerator == "metal"
 	command, _ := enginecontainer.CommandAndArgs(isvc, nil, nil)
 	return &VMEngineSpec{
@@ -149,13 +146,20 @@ func vmGuestResources(isvc *inferencev1alpha1.InferenceService) (cpus int, memor
 	return cpus, memoryBytes, nil
 }
 
+// unresolvedImageRootFilesystemBytes is the root filesystem admission charges
+// for an image no VM on this host has resolved yet: upstream's llama.cpp
+// image at b11854 unpacks to about 800 MiB, the mtlv image to about 150 MiB.
+const unresolvedImageRootFilesystemBytes = 1 << 30
+
 // withVMGuestMemory adds a spec.executor vz service's guest memory to its
-// estimate. The estimate itself stays the host-side charge: in a VM the
-// weights and KV cache are GPU blobs the host allocates, as for a native
-// engine. The guest memory holds the image's root filesystem too (pkg/vm
-// boots it as an initramfs). A spec whose resources do not parse adds
-// nothing here; the start refuses it before it is admitted.
-func withVMGuestMemory(estimate MemoryEstimate, isvc *inferencev1alpha1.InferenceService) MemoryEstimate {
+// estimate: spec.resources.memory for the engine, and the image's root
+// filesystem, which pkg/vm boots as an initramfs in guest memory on top of
+// it. The estimate itself stays the host-side charge: in a VM the weights
+// and KV cache are GPU blobs the host allocates, as for a native engine. A
+// spec whose resources do not parse adds nothing here; the start refuses it
+// before it is admitted.
+func (a *MetalAgent) withVMGuestMemory(estimate MemoryEstimate,
+	isvc *inferencev1alpha1.InferenceService) MemoryEstimate {
 	if !isVZExecutor(isvc) {
 		return estimate
 	}
@@ -163,7 +167,65 @@ func withVMGuestMemory(estimate MemoryEstimate, isvc *inferencev1alpha1.Inferenc
 		estimate.VMGuestBytes = memoryBytes
 		estimate.TotalBytes += estimate.VMGuestBytes
 	}
+	estimate.VMRootFilesystemBytes = a.vmRootFilesystemBytes(vmEngineImage(isvc))
+	estimate.TotalBytes += estimate.VMRootFilesystemBytes
 	return estimate
+}
+
+// vmRootFilesystemBytes is the guest memory image's root filesystem takes:
+// the size of the initramfs a VM on this host last booted for it, rounded up
+// to MiB as the VM sizes it, or unresolvedImageRootFilesystemBytes before
+// any has. Admission reads it from the image store rather than pull an
+// image it may refuse.
+func (a *MetalAgent) vmRootFilesystemBytes(image string) uint64 {
+	if a.vmImageStore == "" {
+		return unresolvedImageRootFilesystemBytes
+	}
+	resolved, ok := vm.LastResolvedImage(a.vmImageStore, image)
+	if !ok || resolved.InitramfsBytes <= 0 {
+		return unresolvedImageRootFilesystemBytes
+	}
+	const mib = 1 << 20
+	return (uint64(resolved.InitramfsBytes) + mib - 1) / mib * mib
+}
+
+// vmEngineImage is the image a spec.executor vz service runs.
+func vmEngineImage(isvc *inferencev1alpha1.InferenceService) string {
+	if isvc.Spec.Image != "" {
+		return isvc.Spec.Image
+	}
+	return enginecontainer.LlamaCppVMImage
+}
+
+// vmGPUWindowRefusal returns why a spec.executor vz service's model cannot
+// load on the Metal GPU, or "" when it can. An upstream llama.cpp image maps
+// every GPU buffer into the device's shared-memory window (pkg/vm), so its
+// weights and KV cache must fit vm.SharedMemoryWindowBytes. An image that
+// brings its own GPU backend, as the mtlv image does, keeps its weights in
+// GPU-only blobs, which the window does not bound.
+func (a *MetalAgent) vmGPUWindowRefusal(isvc *inferencev1alpha1.InferenceService,
+	model *inferencev1alpha1.Model, estimate MemoryEstimate) string {
+	if !isVZExecutor(isvc) || model.Spec.Hardware == nil || model.Spec.Hardware.Accelerator != "metal" {
+		return ""
+	}
+	image := vmEngineImage(isvc)
+	var resolved vm.ResolvedImage
+	configKnown := false
+	if a.vmImageStore != "" {
+		resolved, configKnown = vm.LastResolvedImage(a.vmImageStore, image)
+	}
+	if !vm.IsUpstreamLlamaCppImage(image, resolved.Config.Labels, configKnown) {
+		return ""
+	}
+	gpuBufferBytes := estimate.WeightsBytes + estimate.KVCacheBytes
+	if gpuBufferBytes <= vm.SharedMemoryWindowBytes {
+		return ""
+	}
+	return fmt.Sprintf("the model's weights and KV cache need %s of GPU buffers, over the %s "+
+		"shared-memory window llama.cpp's API Remoting maps them through under spec.executor %q; "+
+		"lower spec.contextSize or use a smaller quantization, or set spec.executor to %q",
+		formatMemory(gpuBufferBytes), formatMemory(vm.SharedMemoryWindowBytes),
+		inferencev1alpha1.ExecutorVZ, inferencev1alpha1.ExecutorNative)
 }
 
 // vzExperimentalRefusal is why a service with spec.executor vz is refused by
@@ -204,6 +266,7 @@ func (a *MetalAgent) buildVMExecutor() {
 	}
 	vmExec.SetEngineEnvPassthrough(a.config.EngineEnvPassthrough)
 	a.vmExecutor = vmExec
+	a.vmImageStore = vmExec.imageStore()
 	a.vmKernelDir = kernelDir
 	a.vmKernel = kernel
 	fields := []any{"kernel", kernel.SHA256}

@@ -98,10 +98,12 @@ GPU backend: LLMKube's Linux Metal (mtlv) image,
 The guest maps every llama.cpp buffer, weights included, through the GPU
 device's shared-memory window, which is 8 GiB. VZ backs the window with a
 PCI BAR, and a larger window has come out longer than its BAR on macOS
-27.3, after which Linux drops it and the engine has no GPU. A model whose
-weights, KV cache and compute buffers together pass 8 GiB does not load
-on the GPU path yet: the engine exits and its log says the buffer could not
-be allocated. The VM's log names the window's size.
+27.3, after which Linux drops it and the engine has no GPU. An upstream llama.cpp
+image's service whose model weights and KV cache together (the agent's
+memory estimate) pass 8 GiB is refused before it starts with
+`ExecutorNotAvailable`, and the message names both sizes. The mtlv image keeps
+its weights in GPU-only buffers outside the window, so the window does not
+bound it. The VM's log names the window's size.
 
 The host libraries are the agent's own payload, signed ad hoc by the linker.
 They are extracted by sha256 into the agent's private state directory and
@@ -125,7 +127,9 @@ The image's root filesystem is unpacked into guest memory on every boot,
 where a Pod's image would stay on disk, so the VM gets its size on top of
 `spec.resources.memory`. Upstream's llama.cpp image at b11854 takes about
 800 MiB (most of it ffmpeg), and the mtlv image about 150 MiB. Memory
-admission does not charge that part yet. Nothing written inside the VM
+admission charges it too: the size of the root filesystem a VM on this Mac
+last booted for the same image reference, or 1 GiB for an image no VM here
+has resolved yet. Admission does not pull an image to size it. Nothing written inside the VM
 survives a restart.
 
 ## Startup

@@ -20,13 +20,10 @@ package vm
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -125,7 +122,13 @@ func resolveEngineImage(ctx context.Context, imageStore, reference, ociLayout st
 	if err != nil {
 		return nil, fmt.Errorf("build initramfs for %s: %w", reference, err)
 	}
-	if err := recordResolvedImage(imageStore, reference, digest, configFile.Config); err != nil {
+	initramfsInfo, err := os.Stat(initramfs)
+	if err != nil {
+		return nil, err
+	}
+	if err := RecordResolvedImage(imageStore, reference, ResolvedImage{
+		Digest: digest.String(), Config: configFile.Config, InitramfsBytes: initramfsInfo.Size(),
+	}); err != nil {
 		return nil, err
 	}
 	return &engineImage{Digest: digest, Config: configFile.Config, Additions: additions, Initramfs: initramfs}, nil
@@ -187,39 +190,12 @@ func imageFromLayout(dir string) (v1.Image, error) {
 	return nil, fmt.Errorf("OCI layout %s has no %s/%s image", dir, guestPlatform.OS, guestPlatform.Architecture)
 }
 
-// resolvedImageRecord is the image a reference last resolved to.
-type resolvedImageRecord struct {
-	Digest string    `json:"digest"`
-	Config v1.Config `json:"config"`
-}
-
-func resolvedImageRecordPath(imageStore, reference string) string {
-	sum := sha256.Sum256([]byte(reference))
-	return filepath.Join(imageStore, "references", hex.EncodeToString(sum[:])+".json")
-}
-
-func recordResolvedImage(imageStore, reference string, digest v1.Hash, config v1.Config) error {
-	recordPath := resolvedImageRecordPath(imageStore, reference)
-	if err := os.MkdirAll(filepath.Dir(recordPath), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(resolvedImageRecord{Digest: digest.String(), Config: config})
-	if err != nil {
-		return err
-	}
-	tmp := recordPath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, recordPath)
-}
-
 func cachedEngineImage(imageStore, reference string, additionsFor guestAdditionsForImage) (*engineImage, error) {
 	raw, err := os.ReadFile(resolvedImageRecordPath(imageStore, reference))
 	if err != nil {
 		return nil, err
 	}
-	var record resolvedImageRecord
+	var record ResolvedImage
 	if err := json.Unmarshal(raw, &record); err != nil {
 		return nil, err
 	}
