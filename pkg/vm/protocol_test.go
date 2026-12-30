@@ -166,12 +166,15 @@ func TestParseOptions(t *testing.T) {
 	opts, err := ParseOptions([]string{
 		"--image-store", "/s/images", "--state", "/s/svc", "--kernel", "/s/k", "--image", "r/i:1",
 		"--listen", "127.0.0.1:9", "--guest-socket", "/run/e.sock", "--read-only-share", "/h/m:/models",
-		"--env", "A=1", "--env", "B=2", "--command", "/bin/sh", "--metal-gpu", "--", "--model", "/models/x",
+		"--env", "A=1", "--env", "B=2", "--command", "/bin/sh", "--metal-gpu", "--library-dir", "/s/bin",
+		"--gpu-shared-memory-mib", "10240", "--", "--model", "/models/x",
 	}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !opts.MetalGPU || opts.CPUs != 4 || opts.MemoryMiB != 4096 || len(opts.Shares) != 1 ||
+	if !opts.MetalGPU || opts.LibraryDir != "/s/bin" || opts.GPUSharedMemoryMiB != 10240 || opts.CPUs != 4 ||
+		opts.MemoryMiB != 4096 ||
+		len(opts.Shares) != 1 ||
 		opts.Shares[0] != (ReadOnlyShare{HostPath: "/h/m", GuestPath: "/models"}) ||
 		!slices.Equal(opts.Env, []string{"A=1", "B=2"}) || !slices.Equal(opts.EngineCommand, []string{"/bin/sh"}) ||
 		!slices.Equal(opts.EngineArgs, []string{"--model", "/models/x"}) {
@@ -183,6 +186,9 @@ func TestParseOptions(t *testing.T) {
 		append(append([]string{}, required...), "--listen", "nope", "--guest-socket", "/g"),
 		append(append([]string{}, required...), "--listen", "a:1", "--guest-socket", "rel"),
 		append(append([]string{}, required...), "--listen", "a:1", "--guest-socket", "/g", "--read-only-share", "/h:models"),
+		append(append([]string{}, required...), "--listen", "a:1", "--guest-socket", "/g", "--metal-gpu"),
+		append(append([]string{}, required...), "--listen", "a:1", "--guest-socket", "/g",
+			"--gpu-shared-memory-mib", "-1"),
 	} {
 		if _, err := ParseOptions(args, io.Discard); err == nil {
 			t.Errorf("ParseOptions(%q) succeeded", args)

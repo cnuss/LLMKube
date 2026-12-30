@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -111,6 +112,10 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 		e.logger.Infow(warning.Error(), "namespace", config.Namespace, "name", config.Name)
 	}
 	listenAddress := net.JoinHostPort(bindHost(config), strconv.Itoa(port))
+	refusalPath := filepath.Join(e.serviceStateDir(config), vm.ImageRefusalFileName)
+	if err := os.Remove(refusalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("failed to clear the VM's last image refusal: %w", err)
+	}
 	args := e.commandLine(config, kernelPath, share.hostDir, listenAddress, engineArgs)
 	e.logger.Infow("starting VM engine",
 		"image", config.VMEngine.Image, "modelPath", modelPath, "listen", listenAddress,
@@ -157,6 +162,9 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 		if errors.Is(err, errChildExited) {
 			// Already reaped: nothing to stop, and its PID may be reused.
 			e.untrackChild(process.PID)
+			if refusal, readErr := os.ReadFile(refusalPath); readErr == nil && len(refusal) > 0 {
+				return nil, &VMImageRefusedError{Message: string(refusal)}
+			}
 			return nil, withLogTail(
 				fmt.Errorf("the VM %w (%s)", err, exit.status()), logPath)
 		}
@@ -219,6 +227,20 @@ func (e *VMExecutor) processLogPath(namespace, name string) string {
 	return filepath.Join(e.models.modelStorePath, fmt.Sprintf("%s-%s-%s.log", vmLogName, namespace, name))
 }
 
+// VMImageRefusedError is a VM that would not run its engine image, such as
+// an upstream llama.cpp image of a build other than the agent's API
+// Remoting pair.
+type VMImageRefusedError struct {
+	Message string
+}
+
+func (e *VMImageRefusedError) Error() string { return e.Message }
+
+// serviceStateDir is one service's own VM directory.
+func (e *VMExecutor) serviceStateDir(config ExecutorConfig) string {
+	return filepath.Join(e.vmStateDir, "services", config.Namespace, config.Name)
+}
+
 // commandLine is the vm subcommand's command line for one service. modelDir
 // is the host directory holding the model file, shared read-only at
 // enginecontainer.VMModelGuestDir.
@@ -227,7 +249,7 @@ func (e *VMExecutor) commandLine(config ExecutorConfig, kernelPath, modelDir, li
 	engine := config.VMEngine
 	args := []string{
 		"--image-store", filepath.Join(e.vmStateDir, "images"),
-		"--state", filepath.Join(e.vmStateDir, "services", config.Namespace, config.Name),
+		"--state", e.serviceStateDir(config),
 		"--kernel", kernelPath,
 		"--image", engine.Image,
 		"--listen", listenAddress,
@@ -238,7 +260,7 @@ func (e *VMExecutor) commandLine(config ExecutorConfig, kernelPath, modelDir, li
 		"--memory-mib", strconv.Itoa(engine.MemoryMiB),
 	}
 	if engine.MetalGPU {
-		args = append(args, "--metal-gpu")
+		args = append(args, "--metal-gpu", "--library-dir", e.kernelDir)
 	}
 	for _, entry := range engine.Env {
 		args = append(args, "--env", entry)

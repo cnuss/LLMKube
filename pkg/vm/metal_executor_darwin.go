@@ -108,8 +108,11 @@ func (r *blobResource) sizeBytes() uint64 { return uint64(r.size) } //nolint:gos
 
 // gpuContext is one guest render-node context.
 type gpuContext struct {
-	id         uint32
-	name       string
+	id   uint32
+	name string
+	// capset is the protocol the context speaks: mtlvCapsetID or
+	// apirCapsetID.
+	capset     uint32
 	generation uint64
 	libraries  map[uint32]objc.ID
 	pipelines  map[uint32]objc.ID
@@ -318,7 +321,7 @@ func (e *metalExecutor) ownedResource(id uint32, ctx *gpuContext) *blobResource 
 }
 
 func (e *metalExecutor) createContext(id, capset uint32, name string) error {
-	if capset != mtlvCapsetID {
+	if capset != mtlvCapsetID && capset != apirCapsetID {
 		return protocolErrorf("unsupported capset %d", capset)
 	}
 	if _, exists := e.contexts[id]; exists {
@@ -332,7 +335,7 @@ func (e *metalExecutor) createContext(id, capset uint32, name string) error {
 	queue := sendIDWithUint(e.device, sel("newCommandQueueWithMaxCommandBufferCount:"),
 		uint64(e.limits.MaxInFlightPerContext+8)) //nolint:gosec // G115: a positive configured limit
 	e.contexts[id] = &gpuContext{
-		id: id, name: name, generation: e.lastGen,
+		id: id, name: name, capset: capset, generation: e.lastGen,
 		libraries: map[uint32]objc.ID{}, pipelines: map[uint32]objc.ID{}, events: map[uint32]objc.ID{},
 		commandQueue: queue, waits: map[uint64][]objc.ID{},
 		compileQueue: newDispatchQueue(fmt.Sprintf("llmkube.vm.compile.%d", id)),

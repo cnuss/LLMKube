@@ -75,6 +75,13 @@ func run() int {
 		_ = os.MkdirAll(dir, 0o755)
 	}
 
+	if spec.NeedsGPUHostVisibleMemory && guestrun.KernelLogLacksGPUHostVisibleMemory(readKernelLog()) {
+		fmt.Fprintln(os.Stderr, "llmkube-init: the virtio-gpu device has no usable shared-memory window "+
+			"(the kernel logged -host_visible), which the engine's GPU backend maps its buffers into; "+
+			"not starting the engine")
+		return 127
+	}
+
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGCHLD)
 
@@ -91,6 +98,22 @@ func run() int {
 	status := reapUntilExit(signals, engine.Pid)
 	control.sendExit(status)
 	return status
+}
+
+// readKernelLog is the kernel's log buffer, or "" when it cannot be read.
+// klogctl copies the buffer and returns; a read of /dev/kmsg blocks at its
+// end, since Go parks a nonblocking descriptor until it is readable.
+func readKernelLog() string {
+	size, err := unix.Klogctl(unix.SYSLOG_ACTION_SIZE_BUFFER, nil)
+	if err != nil || size <= 0 {
+		return ""
+	}
+	buf := make([]byte, size)
+	n, err := unix.Klogctl(unix.SYSLOG_ACTION_READ_ALL, buf)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return string(buf[:n])
 }
 
 func mountKernelFilesystems() error {

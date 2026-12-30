@@ -17,6 +17,7 @@ limitations under the License.
 package vm
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"sync"
@@ -25,18 +26,52 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// gpuSharedMemoryBytes is the host-visible window guest-mappable blobs live
-// in.
-const gpuSharedMemoryBytes = 8 << 30
+// defaultSharedMemoryWindowBytes is the host-visible window guest-mappable
+// blobs live in, which llama.cpp's API Remoting maps every buffer into, the
+// weights included. A 12 or 16 GiB window was longer than the PCI BAR VZ
+// gave it on an M6 with macOS 27.3 (Linux: "vp_get_shm_region: bar shorter
+// than cap offset+len", then -host_visible); 8 GiB works.
+const defaultSharedMemoryWindowBytes = 8 << 30
+
+// deviceCapset is one capset GET_CAPSET_INFO reports.
+type deviceCapset struct {
+	id, maxVersion, maxBytes uint32
+}
+
+// deviceCapsets are the device's capsets by GET_CAPSET_INFO index: the
+// Metal context protocol for images that bring the mtlv library, and
+// llama.cpp's API Remoting for upstream llama.cpp images. A guest picks one
+// per context.
+var deviceCapsets = []deviceCapset{
+	{id: mtlvCapsetID, maxVersion: mtlvCapsetVersion, maxBytes: mtlvCapsBytes},
+	{id: apirCapsetID, maxVersion: apirCapsetVersion, maxBytes: apirCapsetBytes},
+}
+
+// capsetInfoBody is GET_CAPSET_INFO's response body for index, or false for
+// an index the device does not have.
+func capsetInfoBody(index uint32) ([]byte, bool) {
+	if int(index) >= len(deviceCapsets) {
+		return nil, false
+	}
+	capset := deviceCapsets[index]
+	var w guestWriter
+	w.u32(capset.id)
+	w.u32(capset.maxVersion)
+	w.u32(capset.maxBytes)
+	w.u32(0)
+	return w.data, true
+}
 
 // metalGPUDevice is a render-only virtio-gpu device (0 scanouts) built on
-// VZCustomVirtioDevice: one capset, the Metal context protocol, and shared
-// memory region 1 for zero-copy HOST3D blobs. Everything runs on its device
-// queue.
+// VZCustomVirtioDevice: the capsets in deviceCapsets, and shared memory
+// region 1 for zero-copy HOST3D blobs. Everything runs on its device queue.
 type metalGPUDevice struct {
 	deviceQueue dispatchQueue
 	executor    *metalExecutor
-	log         func(string)
+	apir        *apirServer
+	// sharedMemoryBytes is the host-visible window's size.
+	sharedMemoryBytes uint64
+	log               func(string)
 	// device is the VZCustomVirtioDevice, retained once created.
 	device   objc.ID
 	delegate objc.ID
@@ -110,7 +145,10 @@ func registerGPUDelegateClass() error {
 	return gpuDelegateErr
 }
 
-func newMetalGPUDevice(log func(string)) (*metalGPUDevice, error) {
+// newMetalGPUDevice makes the device; hostLibraryDir holds the API
+// Remoting host libraries, loaded when an APIR context asks, and
+// sharedMemoryBytes, when positive, replaces the window's size.
+func newMetalGPUDevice(log func(string), hostLibraryDir string, sharedMemoryBytes uint64) (*metalGPUDevice, error) {
 	if err := registerGPUDelegateClass(); err != nil {
 		return nil, fmt.Errorf("register the GPU device delegate: %w", err)
 	}
@@ -120,10 +158,12 @@ func newMetalGPUDevice(log func(string)) (*metalGPUDevice, error) {
 		return nil, err
 	}
 	d := &metalGPUDevice{
-		deviceQueue: deviceQueue,
-		executor:    executor,
-		log:         log,
-		fenceRings:  map[uint64][]*pendingFence{},
+		deviceQueue:       deviceQueue,
+		executor:          executor,
+		apir:              newAPIRServer(executor, openPuregoAPIRBackendLibrary(hostLibraryDir), log),
+		sharedMemoryBytes: cmp.Or(sharedMemoryBytes, defaultSharedMemoryWindowBytes),
+		log:               log,
+		fenceRings:        map[uint64][]*pendingFence{},
 	}
 	d.delegate = sendID(objc.ID(gpuDelegateClass), sel("new"))
 	activeGPUDevice = d
@@ -142,17 +182,17 @@ func (d *metalGPUDevice) configuration() objc.ID {
 	optional.Send(sel("setSubset0:"), virtioGPUFeatureVirgl|virtioGPUFeatureResourceBlob|virtioGPUFeatureContextInit)
 
 	var specific guestWriter
-	specific.u32(0) // events_read
-	specific.u32(0) // events_clear
-	specific.u32(0) // num_scanouts: render-only
-	specific.u32(1) // num_capsets
+	specific.u32(0)                          // events_read
+	specific.u32(0)                          // events_clear
+	specific.u32(0)                          // num_scanouts: render-only
+	specific.u32(uint32(len(deviceCapsets))) //nolint:gosec // G115: two capsets
 	deviceSpecific := sendIDWithID(alloc("VZVirtioDeviceSpecificConfiguration"), sel("initWithConfigurationData:"),
 		nsData(specific.data))
 	sendVoidID(config, sel("setDeviceSpecificConfiguration:"), deviceSpecific)
 	release(deviceSpecific)
 
 	region := objc.Send[objc.ID](alloc("VZVirtioSharedMemoryRegionConfiguration"), sel("initWithRegionID:size:"),
-		virtioGPUShmIDHostVisible, uint64(gpuSharedMemoryBytes))
+		virtioGPUShmIDHostVisible, d.sharedMemoryBytes)
 	sendVoidID(config, sel("setSharedMemoryRegions:"), nsArray(region))
 	release(region)
 
@@ -170,15 +210,15 @@ func (d *metalGPUDevice) summary() string {
 		encodeMicros = float64(s.hostEncodeNanos) / float64(s.submits) / 1000
 	}
 	return fmt.Sprintf("commands=%d cbs=%d queries=%d dispatches=%d submitBytes=%d blobs=%d blobBytes=%d "+
-		"hostEncode/cb=%.1fus", d.commands, s.submits, s.queries, s.dispatches, s.commandBytes,
-		s.resourcesCreated, s.bytesAllocated, encodeMicros)
+		"hostEncode/cb=%.1fus apirCommands=%d apirForwards=%d", d.commands, s.submits, s.queries, s.dispatches,
+		s.commandBytes, s.resourcesCreated, s.bytesAllocated, encodeMicros, d.apir.commands, d.apir.forwards)
 }
 
 func (d *metalGPUDevice) didCreateDevice(device objc.ID) {
 	d.device = retain(device)
 	sendVoidID(device, sel("setDelegate:"), d.delegate)
-	d.log(fmt.Sprintf("gpu: attached Metal virtio-gpu device (shm=%dGiB, metal=%s)",
-		gpuSharedMemoryBytes>>30, d.executor.deviceName))
+	d.log(fmt.Sprintf("gpu: attached Metal virtio-gpu device (shm=%dMiB, blob budget %dMiB, metal=%s)",
+		d.sharedMemoryBytes>>20, d.executor.limits.MaxBlobBytes>>20, d.executor.deviceName))
 }
 
 func (d *metalGPUDevice) didAcceptDriverOk(device objc.ID) {
@@ -200,6 +240,7 @@ func (d *metalGPUDevice) willReset() {
 		}
 	}
 	d.fenceRings = map[uint64][]*pendingFence{}
+	d.apir.allContextsDestroyed()
 	// Mappings survive a device reset: keep every still-mapped resource
 	// alive until its mapping is gone.
 	for _, r := range d.executor.takeAllResources() {
@@ -221,6 +262,7 @@ func (d *metalGPUDevice) willReset() {
 
 func (d *metalGPUDevice) willStop() {
 	d.log("gpu: stop (" + d.summary() + ")")
+	d.apir.allContextsDestroyed()
 	d.executor.reset()
 }
 
@@ -340,16 +382,12 @@ func (d *metalGPUDevice) serveControl(element objc.ID, header controlHeader, r *
 		if err != nil {
 			return err
 		}
-		if index != 0 {
+		body, ok := capsetInfoBody(index)
+		if !ok {
 			d.respond(element, header, virtioGPURespErrInvalidParameter, nil)
 			return nil
 		}
-		var w guestWriter
-		w.u32(mtlvCapsetID)
-		w.u32(mtlvCapsetVersion)
-		w.u32(mtlvCapsBytes)
-		w.u32(0)
-		d.respond(element, header, virtioGPURespOkCapsetInfo, w.data)
+		d.respond(element, header, virtioGPURespOkCapsetInfo, body)
 	case virtioGPUCmdGetCapset:
 		id, err := r.u32()
 		if err != nil {
@@ -358,11 +396,14 @@ func (d *metalGPUDevice) serveControl(element objc.ID, header controlHeader, r *
 		if _, err := r.u32(); err != nil {
 			return err
 		}
-		if id != mtlvCapsetID {
+		switch id {
+		case mtlvCapsetID:
+			d.respond(element, header, virtioGPURespOkCapset, e.capsData(d.sharedMemoryBytes))
+		case apirCapsetID:
+			d.respond(element, header, virtioGPURespOkCapset, apirCapsetData())
+		default:
 			d.respond(element, header, virtioGPURespErrInvalidParameter, nil)
-			return nil
 		}
-		d.respond(element, header, virtioGPURespOkCapset, e.capsData(gpuSharedMemoryBytes))
 	case virtioGPUCmdCtxCreate:
 		nameLength, err := r.u32()
 		if err != nil {
@@ -378,6 +419,7 @@ func (d *metalGPUDevice) serveControl(element objc.ID, header controlHeader, r *
 		}
 		name := string(nameBytes[:min(int(nameLength), 64)])
 		capset := contextInit & 0xff
+		d.apir.contextDestroyed(header.contextID)
 		if err := e.createContext(header.contextID, capset, name); err != nil {
 			d.log("gpu: ctx create failed: " + err.Error())
 			d.respond(element, header, virtioGPURespErrInvalidParameter, nil)
@@ -386,6 +428,7 @@ func (d *metalGPUDevice) serveControl(element objc.ID, header controlHeader, r *
 		d.log(fmt.Sprintf("gpu: ctx %d created capset=%d name=%s", header.contextID, capset, name))
 		d.respond(element, header, virtioGPURespOkNodata, nil)
 	case virtioGPUCmdCtxDestroy:
+		d.apir.contextDestroyed(header.contextID)
 		e.destroyContext(header.contextID)
 		d.dropFences(header.contextID)
 		d.respond(element, header, virtioGPURespOkNodata, nil)
@@ -460,6 +503,11 @@ func (d *metalGPUDevice) serveControl(element objc.ID, header controlHeader, r *
 			return nil
 		}
 		fence := d.enqueueFenced(element, header)
+		if ctx.capset == apirCapsetID {
+			d.apir.submit(ctx, payload)
+			d.complete(fence)
+			return nil
+		}
 		firstOp := uint32(0)
 		if len(payload) >= 4 {
 			firstOp = binary.LittleEndian.Uint32(payload)
@@ -511,7 +559,7 @@ func (d *metalGPUDevice) createBlob(element objc.ID, header controlHeader, r *gu
 	mappable := blobFlags&virtioGPUBlobFlagMappable != 0
 	limit := e.maxBufferLength()
 	if mappable {
-		limit = gpuSharedMemoryBytes
+		limit = d.sharedMemoryBytes
 	}
 	if size > limit {
 		d.log(fmt.Sprintf("gpu: blob %d size %d too large (mappable=%t)", resourceID, size, mappable))

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -121,6 +122,7 @@ func TestVMStartProcess_CommandLine(t *testing.T) {
 		"--cpus", "6",
 		"--memory-mib", "3072",
 		"--metal-gpu",
+		"--library-dir", filepath.Join(store, "state", "bin"),
 		"--env", "HF_HUB_OFFLINE=1",
 		"--env", "A=b c",
 		"--command", "/app/llama-server",
@@ -146,6 +148,7 @@ func TestVMStartProcess_CommandLine(t *testing.T) {
 		CPUs:            6,
 		MemoryMiB:       3072,
 		MetalGPU:        true,
+		LibraryDir:      filepath.Join(store, "state", "bin"),
 		Env:             []string{"HF_HUB_OFFLINE=1", "A=b c"},
 		EngineCommand:   []string{"/app/llama-server"},
 		EngineArgs:      []string{"--model", "/models/model.gguf", "--host", "/run/llmkube-engine.sock"},
@@ -320,5 +323,39 @@ func TestVMStartProcess_StagedFileSet(t *testing.T) {
 	want := []string{"--model", "/models/Q8_0/Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "--mmproj", "/models/mmproj-F16.gguf"}
 	if !slices.Equal(engine, want) {
 		t.Errorf("engine args = %q, want %q", engine, want)
+	}
+}
+
+// TestVMStartProcess_ImageRefusal: a VM that refuses its image says why in
+// its state directory, and the start fails with that reason rather than a
+// bare exit status; a stale refusal from an earlier run is cleared first.
+func TestVMStartProcess_ImageRefusal(t *testing.T) {
+	script := `state=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--state" ]; then state="$2"; fi
+  shift
+done
+mkdir -p "$state"
+printf 'image r is llama.cpp b1' > "$state/` + vm.ImageRefusalFileName + `"
+exit 1
+`
+	e, cfg, _ := vmExecutorFixture(t, script)
+	_, err := e.StartProcess(context.Background(), cfg)
+	var refusal *VMImageRefusedError
+	if !errors.As(err, &refusal) || refusal.Message != "image r is llama.cpp b1" {
+		t.Fatalf("StartProcess = %v, want the VM's image refusal", err)
+	}
+
+	e, cfg, _ = vmExecutorFixture(t, "exit 1\n")
+	stale := filepath.Join(e.serviceStateDir(cfg), vm.ImageRefusalFileName)
+	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.StartProcess(context.Background(), cfg)
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("StartProcess after a stale refusal = %v, want a plain exit", err)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,20 +44,62 @@ var guestPlatform = v1.Platform{OS: "linux", Architecture: "arm64"}
 type engineImage struct {
 	Digest v1.Hash
 	Config v1.Config
+	// Additions is what the agent added to the image.
+	Additions guestAdditions
 	// Initramfs is the cached initramfs path.
 	Initramfs string
 }
 
+// guestAdditions is what the agent adds to an engine image: files in its
+// root filesystem and entries in its environment, under the service's.
+type guestAdditions struct {
+	Files []initramfsFile
+	Env   []string
+	// UsesAPIR is set when the engine gets the API Remoting guest backend.
+	UsesAPIR bool
+}
+
+// guestAdditionsForImage is the additions for an image with config; an
+// error refuses the image.
+type guestAdditionsForImage func(config v1.Config) (guestAdditions, error)
+
+// engineGuestAdditions is the guest init, plus the API Remoting guest
+// backend and its environment when apirPayload is set (the VM has the Metal
+// GPU) and the image is an upstream llama.cpp image at the payload's
+// revision.
+func engineGuestAdditions(guestInit []byte, reference string, apirPayload *APIRPayload,
+	config v1.Config) (guestAdditions, error) {
+	additions := guestAdditions{Files: []initramfsFile{guestInitFile(guestInit)}}
+	if apirPayload == nil {
+		return additions, nil
+	}
+	usesAPIR, err := apirPayload.UsesAPIR(reference, config.Labels)
+	if err != nil || !usesAPIR {
+		return additions, err
+	}
+	guestFiles, err := apirPayload.guestInitramfsFiles()
+	if err != nil {
+		return additions, err
+	}
+	additions.Files = append(additions.Files, guestFiles...)
+	additions.Env = apirGuestEnv()
+	additions.UsesAPIR = true
+	return additions, nil
+}
+
 // resolveEngineImage pulls reference for linux/arm64 (or reads it from
-// ociLayout, when set) and returns its cached initramfs. When the registry
-// cannot be reached, the image last resolved for reference is used if its
-// initramfs is still cached.
+// ociLayout, when set) and returns its cached initramfs with additionsFor's
+// additions. When the registry cannot be reached, the image last resolved
+// for reference is used if its initramfs is still cached.
 func resolveEngineImage(ctx context.Context, imageStore, reference, ociLayout string,
-	guestInit []byte) (*engineImage, error) {
+	additionsFor guestAdditionsForImage) (*engineImage, error) {
 	img, err := fetchEngineImage(ctx, reference, ociLayout)
 	if err != nil {
-		cached, cacheErr := cachedEngineImage(imageStore, reference, guestInit)
+		cached, cacheErr := cachedEngineImage(imageStore, reference, additionsFor)
 		if cacheErr != nil {
+			if errors.As(cacheErr, new(imageRefusedError)) {
+				return nil, cacheErr
+			}
 			return nil, err
 		}
 		return cached, nil
@@ -74,15 +117,25 @@ func resolveEngineImage(ctx context.Context, imageStore, reference, ociLayout st
 		return nil, fmt.Errorf("image %s is %s/%s; a VM runs %s/%s", reference,
 			configFile.OS, configFile.Architecture, guestPlatform.OS, guestPlatform.Architecture)
 	}
-	initramfs, err := ensureInitramfs(imageStore, img, guestInit)
+	additions, err := additionsFor(configFile.Config)
+	if err != nil {
+		return nil, imageRefusedError{err}
+	}
+	initramfs, err := ensureInitramfs(imageStore, img, additions.Files)
 	if err != nil {
 		return nil, fmt.Errorf("build initramfs for %s: %w", reference, err)
 	}
 	if err := recordResolvedImage(imageStore, reference, digest, configFile.Config); err != nil {
 		return nil, err
 	}
-	return &engineImage{Digest: digest, Config: configFile.Config, Initramfs: initramfs}, nil
+	return &engineImage{Digest: digest, Config: configFile.Config, Additions: additions, Initramfs: initramfs}, nil
 }
+
+// imageRefusedError is an image the VM will not run.
+type imageRefusedError struct{ err error }
+
+func (e imageRefusedError) Error() string { return e.err.Error() }
+func (e imageRefusedError) Unwrap() error { return e.err }
 
 func fetchEngineImage(ctx context.Context, reference, ociLayout string) (v1.Image, error) {
 	if ociLayout != "" {
@@ -161,7 +214,7 @@ func recordResolvedImage(imageStore, reference string, digest v1.Hash, config v1
 	return os.Rename(tmp, recordPath)
 }
 
-func cachedEngineImage(imageStore, reference string, guestInit []byte) (*engineImage, error) {
+func cachedEngineImage(imageStore, reference string, additionsFor guestAdditionsForImage) (*engineImage, error) {
 	raw, err := os.ReadFile(resolvedImageRecordPath(imageStore, reference))
 	if err != nil {
 		return nil, err
@@ -174,10 +227,13 @@ func cachedEngineImage(imageStore, reference string, guestInit []byte) (*engineI
 	if err != nil {
 		return nil, err
 	}
-	initSum := sha256.Sum256(guestInit)
-	initramfs := initramfsPath(imageStore, digest, hex.EncodeToString(initSum[:]))
+	additions, err := additionsFor(record.Config)
+	if err != nil {
+		return nil, imageRefusedError{err}
+	}
+	initramfs := initramfsPath(imageStore, digest, initramfsFilesDigest(additions.Files))
 	if _, err := os.Stat(initramfs); err != nil {
 		return nil, err
 	}
-	return &engineImage{Digest: digest, Config: record.Config, Initramfs: initramfs}, nil
+	return &engineImage{Digest: digest, Config: record.Config, Additions: additions, Initramfs: initramfs}, nil
 }

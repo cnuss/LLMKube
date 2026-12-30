@@ -16,16 +16,19 @@ the operator would put in the service's Pod. The engine gets the model file's
 directory read-only and no network interface.
 
 Each VM is a child of the agent: `llmkube-metal-agent vm`, the agent's own
-binary. The agent carries the VM's Linux kernel and init inside it and
-extracts the kernel to `<state-dir>/bin` the first time a VM service starts.
-There is nothing else to install.
+binary. The agent carries the VM's Linux kernel and init and llama.cpp's
+API Remoting libraries inside it. It extracts the kernel and the host
+libraries to `<state-dir>/bin` the first time a VM service starts. There is
+nothing else to install.
 
 ## Requirements
 
 - An Apple silicon Mac on macOS 27 or later. On an older macOS a VM service
   fails to start, and its status says macOS 27 is needed.
 - A darwin/arm64 release of the Metal agent, which carries the VM's kernel and
-  init and is signed with the `com.apple.security.virtualization` entitlement.
+  init and is signed with the `com.apple.security.virtualization` and
+  `com.apple.security.cs.disable-library-validation` entitlements (see
+  [The Metal GPU](#the-metal-gpu)).
   An agent built without them refuses VM services with the
   `ExecutorNotAvailable` status.
 - The agent started with `--enable-experimental-vz`. Without it, VM services
@@ -50,8 +53,9 @@ spec:
     memory: 4Gi
 ```
 
-- `spec.image` defaults to LLMKube's llama.cpp build with the Linux Metal
-  backend. Upstream's llama.cpp images have no Linux Metal path.
+- `spec.image` defaults to upstream's llama.cpp server image, unmodified, at
+  the build the operator pins for every llama.cpp default
+  (`ghcr.io/ggml-org/llama.cpp:server-b11854`).
 - `spec.resources.cpu` and `spec.resources.memory` size the VM. Unset, it gets
   4 CPUs and 4 GiB.
 - `spec.env` entries need a literal `value`; `valueFrom` cannot be resolved
@@ -65,6 +69,51 @@ spec:
   the engine's loopback port, so the relay, health checks and the client proxy
   work as they do for a native engine.
 
+## The Metal GPU
+
+An upstream llama.cpp image reaches the GPU through llama.cpp's own
+[API Remoting](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/VirtGPU.md)
+backend, ggml-virtgpu. The image stays as published:
+
+- In the guest, the agent adds `libggml-virtgpu.so` (and the `libdrm.so.2`
+  it needs) under `/.llmkube/gpu` in the VM's root filesystem, and sets
+  `GGML_BACKEND_PATH` and `GGML_REMOTING_USE_APIR_CAPSET=1` in the engine's
+  environment. llama-server loads it beside its CPU backends, and
+  `--n-gpu-layers` puts the layers on it.
+- On the host, the VM's virtio-gpu device answers the backend's commands by
+  calling `libggml-virtgpu-backend`, which runs them on llama.cpp's own Metal
+  backend, `libggml-metal`. No virglrenderer is involved.
+
+The two halves share ggml's op numbering and tensor layout, so they have to
+come from one llama.cpp build. The agent carries the pair for the pinned
+build and reads an upstream image's build from its
+`org.opencontainers.image.revision` label. An upstream llama.cpp image of
+another build is refused with `ExecutorNotAvailable`, and the message names the
+image's build and the one this agent supports. An image without llama.cpp's
+`org.opencontainers.image.source` label gets nothing added and brings its own
+GPU backend: LLMKube's Linux Metal (mtlv) image,
+`ghcr.io/defilantech/llmkube-llama-mtlv:b1b770d`, is one, set with
+`spec.image`.
+
+The guest maps every llama.cpp buffer, weights included, through the GPU
+device's shared-memory window, which is 8 GiB. VZ backs the window with a
+PCI BAR, and a larger window has come out longer than its BAR on macOS
+27.3, after which Linux drops it and the engine has no GPU. A model whose
+weights, KV cache and compute buffers together pass 8 GiB does not load
+on the GPU path yet: the engine exits and its log says the buffer could not
+be allocated. The VM's log names the window's size.
+
+The host libraries are the agent's own payload, signed ad hoc by the linker.
+They are extracted by sha256 into the agent's private state directory and
+checked before every start. The hardened runtime's library validation
+accepts only libraries signed by the agent's own team, so the agent carries
+`com.apple.security.cs.disable-library-validation`. Release and
+`make build-metal-agent-vm` builds sign it in from `pkg/vm/vz.entitlements`.
+
+One GPU context per VM: llama.cpp's host library keeps its Metal backend in
+process globals and cannot load twice. That fits one engine per VM. An
+engine that restarts inside its VM gets no GPU until the VM restarts.
+
 ## Memory
 
 Memory admission charges a VM service its guest memory plus the estimate it
@@ -73,8 +122,9 @@ host either way. An 8B model at Q4 is about 3 GB of guest memory and 5.5 GB on
 the host.
 
 The image's root filesystem is unpacked into guest memory on every boot, so
-`spec.resources.memory` has to cover it as well as the engine. The default
-llama.cpp image takes about 150 MiB. Nothing written inside the VM survives a
+`spec.resources.memory` has to cover it as well as the engine. Upstream's
+llama.cpp image at b11854 takes about 800 MiB (most of it ffmpeg), and the
+mtlv image about 150 MiB. Nothing written inside the VM survives a
 restart.
 
 ## Startup

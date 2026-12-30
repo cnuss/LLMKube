@@ -392,8 +392,12 @@ type MetalAgent struct {
 	// vmCommand returns the executable VMExecutor runs as `vm`: this agent's
 	// own (agentExecutable); a seam so tests run a fake.
 	vmCommand func() (string, error)
+	// apirPayload returns the API Remoting libraries this agent carries
+	// (vm.EmbeddedAPIRPayload); a seam so tests carry fake ones.
+	apirPayload func() (*vm.APIRPayload, error)
 	// vmKernelDir and vmKernel are where VMExecutor extracts the guest kernel
-	// and the kernel it extracts; removeStaleVMKernels keeps that one.
+	// and the kernel it extracts; removeStaleVMKernels keeps that one, and the
+	// API Remoting host libraries of this agent's payload.
 	vmKernelDir    string
 	vmKernel       *vm.EmbeddedFile
 	registry       *ServiceRegistry
@@ -796,6 +800,7 @@ func NewMetalAgent(config MetalAgentConfig) *MetalAgent {
 		digestMismatches:    newDigestMismatchMemo(),
 		binaryRules:         newBinaryRules(goruntime.GOOS, config.AllowedBinaryRoots),
 		guestKernel:         vm.GuestKernel,
+		apirPayload:         vm.EmbeddedAPIRPayload,
 		vmCommand:           agentExecutable,
 	}
 }

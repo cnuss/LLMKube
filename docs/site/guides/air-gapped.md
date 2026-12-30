@@ -40,7 +40,7 @@ Three workloads need to land inside the air gap:
    InferenceService names no image, which is what `llmkube deploy`
    creates unless you pass `--image`. CPU-only Models use
    `server-b11854`. The build moves with operator releases
-   (`llamaCppBuild` in `internal/controller/runtime_llamacpp.go`), so
+   (`LlamaCppBuild` in `pkg/enginecontainer/llamacpp_build.go`), so
    mirror the one your release pins. The operator only schedules pods
    using these; it doesn't pull weights into them.
 3. **The router-proxy** (`ghcr.io/defilantech/llmkube-router-proxy:0.9.14`)

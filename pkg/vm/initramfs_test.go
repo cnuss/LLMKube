@@ -132,7 +132,9 @@ func TestWriteInitramfs(t *testing.T) {
 	}
 
 	var archive bytes.Buffer
-	if err := writeInitramfs(&archive, img, []byte("init-binary")); err != nil {
+	added := []initramfsFile{guestInitFile([]byte("init-binary")),
+		{Name: ".llmkube/gpu/libggml-virtgpu.so", Mode: 0o755, Contents: []byte("backend")}}
+	if err := writeInitramfs(&archive, img, added); err != nil {
 		t.Fatalf("writeInitramfs: %v", err)
 	}
 	members, order := parseCPIO(t, archive.Bytes())
@@ -167,30 +169,40 @@ func TestWriteInitramfs(t *testing.T) {
 	if init.mode != cpioModeRegular|0o755 || init.body != "init-binary" {
 		t.Errorf("guest init = %+v, want an executable at %s", init, guestrun.InitPath)
 	}
+	if backend := members[".llmkube/gpu/libggml-virtgpu.so"]; backend.mode != cpioModeRegular|0o755 ||
+		backend.body != "backend" || members[".llmkube/gpu"].mode&cpioModeDirectory == 0 {
+		t.Errorf("added file = %+v, want it under its own new directory", backend)
+	}
 }
 
-func TestEnsureInitramfsCachesByImageAndInit(t *testing.T) {
+func TestEnsureInitramfsCachesByImageAndAddedFiles(t *testing.T) {
 	layer := testLayer(t, tarMember{header: tar.Header{Name: "a", Typeflag: tar.TypeReg}, body: "a"})
 	img, err := mutate.AppendLayers(empty.Image, layer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := t.TempDir()
-	first, err := ensureInitramfs(store, img, []byte("init-1"))
+	initOnly := []initramfsFile{guestInitFile([]byte("init-1"))}
+	first, err := ensureInitramfs(store, img, initOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := ensureInitramfs(store, img, []byte("init-1"))
+	again, err := ensureInitramfs(store, img, initOnly)
 	if err != nil || again != first {
 		t.Fatalf("second ensureInitramfs = %q, %v; want the cached %q", again, err, first)
 	}
-	other, err := ensureInitramfs(store, img, []byte("init-2"))
+	other, err := ensureInitramfs(store, img, []initramfsFile{guestInitFile([]byte("init-2"))})
 	if err != nil || other == first {
 		t.Fatalf("a new guest init reused %q (%v); the initramfs carries the init", other, err)
 	}
+	withBackend, err := ensureInitramfs(store, img, append(append([]initramfsFile{}, initOnly...),
+		initramfsFile{Name: ".llmkube/gpu/libggml-virtgpu.so", Mode: 0o755, Contents: []byte("backend")}))
+	if err != nil || withBackend == first || withBackend == other {
+		t.Fatalf("an added guest backend reused %q (%v); the initramfs carries it", withBackend, err)
+	}
 	entries, err := os.ReadDir(path.Dir(first))
-	if err != nil || len(entries) != 2 {
-		t.Fatalf("initramfs dir holds %d entries (%v), want 2 and no temporary files", len(entries), err)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("initramfs dir holds %d entries (%v), want 3 and no temporary files", len(entries), err)
 	}
 }
 

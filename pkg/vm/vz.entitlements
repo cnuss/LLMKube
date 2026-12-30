@@ -4,5 +4,9 @@
 <dict>
     <key>com.apple.security.virtualization</key>
     <true/>
+    <!-- The Metal GPU device loads the API Remoting libraries the agent carries and extracts, which the
+         linker signed ad-hoc; the hardened runtime's library validation refuses those. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
 </dict>
 </plist>

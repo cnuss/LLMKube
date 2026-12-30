@@ -22,8 +22,6 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -39,25 +37,30 @@ import (
 )
 
 // The VM's root filesystem is an initramfs: the image's flattened layers
-// plus the guest init, unpacked by the kernel into a fresh tmpfs on every
-// boot. That keeps the root case-sensitive on a case-insensitive APFS host
-// and leaves nothing from one run in the next.
+// plus the files the agent adds (the guest init, and the guest GPU backend
+// for an upstream llama.cpp image), unpacked by the kernel into a fresh
+// tmpfs on every boot. That keeps the root case-sensitive on a
+// case-insensitive APFS host and leaves nothing from one run in the next.
 
-// initramfsPath is the cached initramfs for imageDigest booted with the
-// guest init whose sha256 is initDigest.
-func initramfsPath(imageStore string, imageDigest v1.Hash, initDigest string) string {
-	return filepath.Join(imageStore, "initramfs", imageDigest.Hex+"-"+initDigest[:16]+".cpio")
+// initramfsPath is the cached initramfs for imageDigest with the added
+// files whose initramfsFilesDigest is addedFilesDigest.
+func initramfsPath(imageStore string, imageDigest v1.Hash, addedFilesDigest string) string {
+	return filepath.Join(imageStore, "initramfs", imageDigest.Hex+"-"+addedFilesDigest[:16]+".cpio")
 }
 
-// ensureInitramfs returns the initramfs for img and guestInit, writing it
+// guestInitFile is the guest init at guestrun.InitPath.
+func guestInitFile(guestInit []byte) initramfsFile {
+	return initramfsFile{Name: strings.TrimPrefix(guestrun.InitPath, "/"), Mode: 0o755, Contents: guestInit}
+}
+
+// ensureInitramfs returns the initramfs for img and addedFiles, writing it
 // to the image store first when it is not there yet.
-func ensureInitramfs(imageStore string, img v1.Image, guestInit []byte) (string, error) {
+func ensureInitramfs(imageStore string, img v1.Image, addedFiles []initramfsFile) (string, error) {
 	imageDigest, err := img.Digest()
 	if err != nil {
 		return "", fmt.Errorf("image digest: %w", err)
 	}
-	initSum := sha256.Sum256(guestInit)
-	target := initramfsPath(imageStore, imageDigest, hex.EncodeToString(initSum[:]))
+	target := initramfsPath(imageStore, imageDigest, initramfsFilesDigest(addedFiles))
 	if _, err := os.Stat(target); err == nil {
 		return target, nil
 	}
@@ -70,7 +73,7 @@ func ensureInitramfs(imageStore string, img v1.Image, guestInit []byte) (string,
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	buffered := bufio.NewWriterSize(tmp, 1<<20)
-	if err := writeInitramfs(buffered, img, guestInit); err != nil {
+	if err := writeInitramfs(buffered, img, addedFiles); err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
@@ -91,9 +94,10 @@ func ensureInitramfs(imageStore string, img v1.Image, guestInit []byte) (string,
 	return target, nil
 }
 
-// writeInitramfs writes img's flattened filesystem and guestInit at
-// guestrun.InitPath as a cpio newc archive.
-func writeInitramfs(w io.Writer, img v1.Image, guestInit []byte) error {
+// writeInitramfs writes img's flattened filesystem and then addedFiles, so
+// an added file replaces an image file of the same name, as a cpio newc
+// archive.
+func writeInitramfs(w io.Writer, img v1.Image, addedFiles []initramfsFile) error {
 	hardLinkTargets, err := imageHardLinkTargets(img)
 	if err != nil {
 		return err
@@ -116,14 +120,15 @@ func writeInitramfs(w io.Writer, img v1.Image, guestInit []byte) error {
 			return err
 		}
 	}
-	initName := strings.TrimPrefix(guestrun.InitPath, "/")
-	if err := tree.parents(initName); err != nil {
-		return err
-	}
-	if err := archive.WriteEntry(cpioEntry{
-		Name: initName, Mode: cpioModeRegular | 0o755, Inode: tree.nextInode(), Size: int64(len(guestInit)),
-	}, bytes.NewReader(guestInit)); err != nil {
-		return err
+	for _, f := range addedFiles {
+		if err := tree.parents(f.Name); err != nil {
+			return err
+		}
+		if err := archive.WriteEntry(cpioEntry{
+			Name: f.Name, Mode: cpioModeRegular | f.Mode, Inode: tree.nextInode(), Size: int64(len(f.Contents)),
+		}, bytes.NewReader(f.Contents)); err != nil {
+			return err
+		}
 	}
 	return archive.Close()
 }

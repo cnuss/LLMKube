@@ -30,6 +30,8 @@ import (
 	"syscall"
 	"time"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+
 	"github.com/defilantech/llmkube/pkg/vm/guestrun"
 )
 
@@ -75,14 +77,38 @@ func Run(opts *Options) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	var apirPayload *APIRPayload
+	var hostLibraryDir string
+	if opts.MetalGPU {
+		if apirPayload, err = EmbeddedAPIRPayload(); err != nil {
+			return 1, err
+		}
+		if hostLibraryDir, err = apirPayload.EnsureHostLibraries(opts.LibraryDir); err != nil {
+			return 1, err
+		}
+	}
 
 	pullContext, cancel := context.WithTimeout(context.Background(), imagePullTimeout)
-	image, err := resolveEngineImage(pullContext, opts.ImageStore, opts.Image, opts.OCILayout, guestInitBinary)
+	image, err := resolveEngineImage(pullContext, opts.ImageStore, opts.Image, opts.OCILayout,
+		func(config v1.Config) (guestAdditions, error) {
+			return engineGuestAdditions(guestInitBinary, opts.Image, apirPayload, config)
+		})
 	cancel()
 	if err != nil {
+		if errors.As(err, new(imageRefusedError)) {
+			recordImageRefusal(opts.StateDir, err, logf)
+		}
 		return 1, err
 	}
 	logf("image %s (%s), initramfs %s", opts.Image, image.Digest, image.Initramfs)
+	if apirPayload != nil {
+		if image.Additions.UsesAPIR {
+			logf("Metal GPU: llama.cpp %s API Remoting (guest backend %s)", apirPayload.Build.Version,
+				apirGuestDir+"/"+apirGuestBackendFileName)
+		} else {
+			logf("Metal GPU: the image brings its own GPU backend")
+		}
+	}
 
 	shares, err := writeRunSpec(opts, image)
 	if err != nil {
@@ -91,7 +117,8 @@ func Run(opts *Options) (int, error) {
 
 	var gpu *metalGPUDevice
 	if opts.MetalGPU {
-		if gpu, err = newMetalGPUDevice(func(line string) { logf("%s", line) }); err != nil {
+		if gpu, err = newMetalGPUDevice(func(line string) { logf("%s", line) }, hostLibraryDir,
+			uint64(opts.GPUSharedMemoryMiB)<<20); err != nil { //nolint:gosec // G115: validated positive or zero
 			return 1, err
 		}
 	}
@@ -156,6 +183,18 @@ func Run(opts *Options) (int, error) {
 	}
 }
 
+// recordImageRefusal writes why the image was refused where the agent reads
+// it (ImageRefusalFileName).
+func recordImageRefusal(stateDir string, refusal error, logf func(string, ...any)) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		logf("record the image refusal: %v", err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, ImageRefusalFileName), []byte(refusal.Error()), 0o600); err != nil {
+		logf("record the image refusal: %v", err)
+	}
+}
+
 // newHostLogger writes rate-limited, escaped lines to stderr: guest-supplied
 // text reaches them.
 func newHostLogger() func(string, ...any) {
@@ -180,11 +219,13 @@ func writeRunSpec(opts *Options, image *engineImage) ([]virtiofsShare, error) {
 	}
 	spec := guestrun.Spec{
 		Argv:             engineArgv(image.Config, opts.EngineCommand, opts.EngineArgs),
-		Env:              engineEnv(image.Config.Env, opts.Env),
+		Env:              engineEnv(image.Config.Env, append(append([]string{}, image.Additions.Env...), opts.Env...)),
 		WorkingDir:       image.Config.WorkingDir,
 		Hostname:         opts.Hostname,
 		EngineSocketPath: opts.GuestSocketPath,
 		StopGraceSeconds: int(engineStopGrace / time.Second),
+		// The API Remoting guest backend maps every buffer into the window.
+		NeedsGPUHostVisibleMemory: image.Additions.UsesAPIR,
 	}
 	if len(spec.Argv) == 0 {
 		return nil, fmt.Errorf("image %s has no entrypoint or cmd, and the service sets no command", opts.Image)
