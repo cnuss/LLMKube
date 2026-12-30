@@ -100,23 +100,20 @@ func run() int {
 	return status
 }
 
-// readKernelLog is the kernel's log so far from /dev/kmsg, or "" when it
-// cannot be read.
+// readKernelLog is the kernel's log buffer, or "" when it cannot be read.
+// klogctl copies the buffer and returns; a read of /dev/kmsg blocks at its
+// end, since Go parks a nonblocking descriptor until it is readable.
 func readKernelLog() string {
-	kmsg, err := os.OpenFile("/dev/kmsg", os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	size, err := unix.Klogctl(unix.SYSLOG_ACTION_SIZE_BUFFER, nil)
+	if err != nil || size <= 0 {
 		return ""
 	}
-	defer func() { _ = kmsg.Close() }()
-	var log strings.Builder
-	record := make([]byte, 8192)
-	for {
-		n, err := kmsg.Read(record)
-		if err != nil {
-			return log.String()
-		}
-		log.Write(record[:n])
+	buf := make([]byte, size)
+	n, err := unix.Klogctl(unix.SYSLOG_ACTION_READ_ALL, buf)
+	if err != nil || n <= 0 {
+		return ""
 	}
+	return string(buf[:n])
 }
 
 func mountKernelFilesystems() error {

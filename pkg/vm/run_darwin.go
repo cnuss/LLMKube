@@ -117,7 +117,8 @@ func Run(opts *Options) (int, error) {
 
 	var gpu *metalGPUDevice
 	if opts.MetalGPU {
-		if gpu, err = newMetalGPUDevice(func(line string) { logf("%s", line) }, hostLibraryDir); err != nil {
+		if gpu, err = newMetalGPUDevice(func(line string) { logf("%s", line) }, hostLibraryDir,
+			uint64(opts.GPUSharedMemoryMiB)<<20); err != nil { //nolint:gosec // G115: validated positive or zero
 			return 1, err
 		}
 	}

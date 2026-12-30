@@ -65,6 +65,9 @@ type Options struct {
 	MemoryMiB       int
 	// MetalGPU attaches the Mac's Metal GPU.
 	MetalGPU bool
+	// GPUSharedMemoryMiB, when positive, replaces the Metal GPU device's
+	// shared-memory window size: a diagnostic for finding VZ's limit.
+	GPUSharedMemoryMiB int
 	// LibraryDir is where the VM extracts the host API Remoting libraries
 	// for the Metal GPU.
 	LibraryDir string
@@ -101,6 +104,8 @@ func ParseOptions(args []string, output io.Writer) (*Options, error) {
 	fs.IntVar(&opts.CPUs, "cpus", 4, "guest CPUs")
 	fs.IntVar(&opts.MemoryMiB, "memory-mib", 4096, "guest memory in MiB")
 	fs.BoolVar(&opts.MetalGPU, "metal-gpu", false, "attach the Mac's Metal GPU as a virtio-gpu device")
+	fs.IntVar(&opts.GPUSharedMemoryMiB, "gpu-shared-memory-mib", 0,
+		"diagnostic: the Metal GPU device's shared-memory window in MiB, replacing the default 8192")
 	fs.StringVar(&opts.LibraryDir, "library-dir", "",
 		"directory the host API Remoting libraries are extracted to (required with --metal-gpu)")
 	fs.Var(&env, "env", "NAME=VALUE applied over the image's environment (repeatable)")
@@ -135,6 +140,9 @@ func (o *Options) validate() error {
 	if len(missing) > 0 {
 		sort.Strings(missing)
 		return fmt.Errorf("missing %s", strings.Join(missing, ", "))
+	}
+	if o.GPUSharedMemoryMiB < 0 {
+		return fmt.Errorf("--gpu-shared-memory-mib %d must not be negative", o.GPUSharedMemoryMiB)
 	}
 	if o.MetalGPU && o.LibraryDir == "" {
 		return errors.New("--metal-gpu needs --library-dir")

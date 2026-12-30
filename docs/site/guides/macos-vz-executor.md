@@ -91,14 +91,12 @@ GPU backend: LLMKube's Linux Metal (mtlv) image,
 `spec.image`.
 
 The guest maps every llama.cpp buffer, weights included, through the GPU
-device's shared-memory window. The window spans the GPU memory Metal
-recommends keeping resident (`recommendedMaxWorkingSetSize`), rounded up to
-a power of two and no less than 8 GiB: the window is a PCI BAR, and Linux
-drops one longer than its BAR, after which the engine has no GPU. The VM's
-log names the window's size. The same
-budget bounds the device's GPU memory, so a model the budget fits also fits
-the window, and a model it does not fit fails to load in either case. The
-window costs guest address space only; the memory behind it is the budget's.
+device's shared-memory window, which is 8 GiB. VZ backs the window with a
+PCI BAR, and a larger window has come out longer than its BAR on macOS
+27.3, after which Linux drops it and the engine has no GPU. A model whose
+weights, KV cache and compute buffers together pass 8 GiB does not load
+on the GPU path yet: the engine exits and its log says the buffer could not
+be allocated. The VM's log names the window's size.
 
 The host libraries are the agent's own payload, signed ad hoc by the linker.
 They are extracted by sha256 into the agent's private state directory and

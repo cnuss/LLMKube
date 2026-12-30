@@ -17,6 +17,7 @@ limitations under the License.
 package vm
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"sync"
@@ -25,24 +26,12 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// minimumSharedMemoryWindowBytes is the smallest host-visible window.
-const minimumSharedMemoryWindowBytes = 8 << 30
-
-// sharedMemoryWindowBytes is the host-visible window guest-mappable blobs
-// live in. llama.cpp's API Remoting maps every buffer into it, the weights
-// included, so it spans the whole blob budget. The window is a PCI BAR,
-// whose size is a power of two: VZ sizes the BAR to one, and Linux drops a
-// window longer than its BAR (vp_get_shm_region: "bar shorter than cap
-// offset+len"), so the window is the budget rounded up to a power of two,
-// no less than minimumSharedMemoryWindowBytes. It is guest address space
-// only: the blobs' memory is the budget's.
-func sharedMemoryWindowBytes(maxBlobBytes uint64) uint64 {
-	window := uint64(minimumSharedMemoryWindowBytes)
-	for window < maxBlobBytes {
-		window <<= 1
-	}
-	return window
-}
+// defaultSharedMemoryWindowBytes is the host-visible window guest-mappable
+// blobs live in, which llama.cpp's API Remoting maps every buffer into, the
+// weights included. A 12 or 16 GiB window was longer than the PCI BAR VZ
+// gave it on an M6 with macOS 27.3 (Linux: "vp_get_shm_region: bar shorter
+// than cap offset+len", then -host_visible); 8 GiB works.
+const defaultSharedMemoryWindowBytes = 8 << 30
 
 // deviceCapset is one capset GET_CAPSET_INFO reports.
 type deviceCapset struct {
@@ -157,8 +146,9 @@ func registerGPUDelegateClass() error {
 }
 
 // newMetalGPUDevice makes the device; hostLibraryDir holds the API
-// Remoting host libraries, loaded when an APIR context asks.
-func newMetalGPUDevice(log func(string), hostLibraryDir string) (*metalGPUDevice, error) {
+// Remoting host libraries, loaded when an APIR context asks, and
+// sharedMemoryBytes, when positive, replaces the window's size.
+func newMetalGPUDevice(log func(string), hostLibraryDir string, sharedMemoryBytes uint64) (*metalGPUDevice, error) {
 	if err := registerGPUDelegateClass(); err != nil {
 		return nil, fmt.Errorf("register the GPU device delegate: %w", err)
 	}
@@ -171,7 +161,7 @@ func newMetalGPUDevice(log func(string), hostLibraryDir string) (*metalGPUDevice
 		deviceQueue:       deviceQueue,
 		executor:          executor,
 		apir:              newAPIRServer(executor, openPuregoAPIRBackendLibrary(hostLibraryDir), log),
-		sharedMemoryBytes: sharedMemoryWindowBytes(executor.limits.MaxBlobBytes),
+		sharedMemoryBytes: cmp.Or(sharedMemoryBytes, defaultSharedMemoryWindowBytes),
 		log:               log,
 		fenceRings:        map[uint64][]*pendingFence{},
 	}
@@ -227,8 +217,8 @@ func (d *metalGPUDevice) summary() string {
 func (d *metalGPUDevice) didCreateDevice(device objc.ID) {
 	d.device = retain(device)
 	sendVoidID(device, sel("setDelegate:"), d.delegate)
-	d.log(fmt.Sprintf("gpu: attached Metal virtio-gpu device (shm=%dGiB for a %dMiB blob budget, metal=%s)",
-		d.sharedMemoryBytes>>30, d.executor.limits.MaxBlobBytes>>20, d.executor.deviceName))
+	d.log(fmt.Sprintf("gpu: attached Metal virtio-gpu device (shm=%dMiB, blob budget %dMiB, metal=%s)",
+		d.sharedMemoryBytes>>20, d.executor.limits.MaxBlobBytes>>20, d.executor.deviceName))
 }
 
 func (d *metalGPUDevice) didAcceptDriverOk(device objc.ID) {
