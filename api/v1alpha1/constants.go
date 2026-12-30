@@ -137,12 +137,12 @@ const (
 	DefaultAgentHeartbeatTimeout = 3 * time.Minute
 )
 
-// InferenceService spec.isolation values. The metal-agent runs the engine as
-// a native process for IsolationProcess (the default, and what an unset value
-// means), and in a Linux VM with the Metal GPU attached for IsolationVM.
+// InferenceService spec.executor values. The metal-agent runs the engine as
+// a native process for ExecutorNative (the default, and what an unset value
+// means), and in a Linux VM with the Metal GPU attached for ExecutorVZ.
 const (
-	IsolationProcess = "process"
-	IsolationVM      = "vm"
+	ExecutorNative = "native"
+	ExecutorVZ     = "vz"
 )
 
 // InferenceService spec.runtime values served only by the metal-agent
@@ -377,11 +377,11 @@ const (
 	// command the binary rules refuse.
 	ReasonProbeOverrideRejected string = "ProbeOverrideRejected"
 
-	// ReasonIsolationNotAvailable is set when the service asks for
-	// spec.isolation vm and the agent cannot run it in a VM: the agent was
-	// started without --enable-experimental-vm or built without the VM guest,
+	// ReasonExecutorNotAvailable is set when the service asks for
+	// spec.executor vz and the agent cannot run it in a VM: the agent was
+	// started without --enable-experimental-vz or built without the VM guest,
 	// or the runtime has no VM image yet.
-	ReasonIsolationNotAvailable string = "IsolationNotAvailable"
+	ReasonExecutorNotAvailable string = "ExecutorNotAvailable"
 
 	// ReasonStartFailed is set when a start the agent did not refuse failed
 	// anyway: the engine exited while loading, the download failed (a full
@@ -424,7 +424,7 @@ var MetalAgentRefusalReasons = []string{
 	ReasonRuntimeCannotServeSource,
 	ReasonDeviceInUse,
 	ReasonProbeOverrideRejected,
-	ReasonIsolationNotAvailable,
+	ReasonExecutorNotAvailable,
 	ReasonStartFailed,
 }
 

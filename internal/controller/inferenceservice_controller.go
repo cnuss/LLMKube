@@ -1340,9 +1340,9 @@ func (r *InferenceServiceReconciler) reconcileDeployment(ctx context.Context, is
 		result, updateErr := r.updateStatusWithSchedulingInfo(ctx, isvc, PhaseFailed, modelReady, 0, isvc.Status.Replicas, desiredReplicas, "", fmt.Sprintf("Invalid runtime: %v", err), nil)
 		return nil, replicaCounts{}, nil, &result, updateErr
 	}
-	if err := validateIsolationPlacement(isvc, model); err != nil {
-		log.Info("Rejecting InferenceService with spec.isolation vm off Metal", "reason", err.Error())
-		result, updateErr := r.updateStatusWithSchedulingInfo(ctx, isvc, PhaseFailed, modelReady, 0, isvc.Status.Replicas, desiredReplicas, "", fmt.Sprintf("Invalid isolation: %v", err), nil)
+	if err := validateExecutorPlacement(isvc, model); err != nil {
+		log.Info("Rejecting InferenceService with spec.executor vz off Metal", "reason", err.Error())
+		result, updateErr := r.updateStatusWithSchedulingInfo(ctx, isvc, PhaseFailed, modelReady, 0, isvc.Status.Replicas, desiredReplicas, "", fmt.Sprintf("Invalid executor: %v", err), nil)
 		return nil, replicaCounts{}, nil, &result, updateErr
 	}
 

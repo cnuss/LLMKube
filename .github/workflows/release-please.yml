@@ -37,7 +37,7 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   # The VM guest kernel the darwin/arm64 metal-agent embeds for
-  # spec.isolation vm (pkg/vm/payload_embed.go), built natively on arm64 Linux.
+  # spec.executor vz (pkg/vm/payload_embed.go), built natively on arm64 Linux.
   build-llmkube-vm-kernel:
     needs: release-please
     if: ${{ needs.release-please.outputs.release_created == 'true' }}

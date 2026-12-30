@@ -17,7 +17,7 @@ limitations under the License.
 // Package enginecontainer builds the container an InferenceService's engine
 // runs in: its image, command, args and env. The controller renders it into
 // a Pod's serving container and the metal-agent runs it in a VM
-// (spec.isolation: vm), so both import it rather than keeping two copies.
+// (spec.executor: vz), so both import it rather than keeping two copies.
 package enginecontainer
 
 import (

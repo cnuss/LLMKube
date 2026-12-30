@@ -138,10 +138,10 @@ type MetalAgentConfig struct {
 	// inside the system binary directories that MetalRuntime programs may
 	// also resolve into.
 	AllowedBinaryRoots policy.Roots
-	// EnableExperimentalVM lets a service with spec.isolation vm run its
-	// engine container in a VM (--enable-experimental-vm). Off, such a service
+	// EnableExperimentalVZ lets a service with spec.executor vz run its
+	// engine container in a VM (--enable-experimental-vz). Off, such a service
 	// is refused.
-	EnableExperimentalVM bool
+	EnableExperimentalVZ bool
 	// LlamaServerPort is a fixed port for the llama-server runtime. Only used
 	// when Runtime is "llama-server"; zero allocates an ephemeral port per
 	// process (the historical behavior).
@@ -378,8 +378,8 @@ type MetalAgent struct {
 	// adoptionListedMetalRuntimes is set once adoption listed MetalRuntimes;
 	// only the adoption pass touches it.
 	adoptionListedMetalRuntimes bool
-	// vmExecutor runs every spec.isolation vm service, whatever its runtime;
-	// nil when VM isolation is unavailable, and vmUnavailable then says why.
+	// vmExecutor runs every spec.executor vz service, whatever its runtime;
+	// nil when the vz executor is unavailable, and vmUnavailable then says why.
 	vmExecutor    ProcessExecutor
 	vmUnavailable string
 	// guestKernel returns the VM guest kernel this agent carries
@@ -546,9 +546,9 @@ type ManagedProcess struct {
 	Port      int
 	ModelPath string
 	ModelID   string // oMLX/Ollama model identifier used for unload; empty for llama-server
-	// Isolation is the service's spec.isolation at spawn time; VMExecutor
-	// stops an engine it records as inferencev1alpha1.IsolationVM.
-	Isolation string
+	// Executor is the service's spec.executor at spawn time; VMExecutor
+	// stops an engine it records as inferencev1alpha1.ExecutorVZ.
+	Executor  string
 	StartedAt time.Time
 	Healthy   bool
 
@@ -1287,19 +1287,19 @@ func (a *MetalAgent) resolveRuntime(isvc *inferencev1alpha1.InferenceService) st
 }
 
 // validatedVMEngine checks the model's format against the runtime, and
-// returns the engine container of a spec.isolation vm service (nil for a
+// returns the engine container of a spec.executor vz service (nil for a
 // native engine), refusing the start when its spec cannot be rendered.
 func (a *MetalAgent) validatedVMEngine(ctx context.Context, isvc *inferencev1alpha1.InferenceService,
 	model *inferencev1alpha1.Model, runtime string) (*VMEngineSpec, error) {
 	if err := a.validateRuntimeFormat(model, runtime); err != nil {
 		return nil, err
 	}
-	if !isVMIsolation(isvc) {
+	if !isVZExecutor(isvc) {
 		return nil, nil
 	}
 	vmEngine, err := buildVMEngineSpec(isvc, model)
 	if err != nil {
-		return nil, a.refuseStart(ctx, isvc, EventReasonIsolationNotAvailable, err.Error())
+		return nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, err.Error())
 	}
 	return vmEngine, nil
 }
@@ -1817,7 +1817,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	// Capture the runtime so deleteProcess and Shutdown can pick the
 	// correct executor even when the agent hosts multiple runtimes (#525).
 	process.Runtime = runtime
-	process.Isolation = isvc.Spec.Isolation
+	process.Executor = isvc.Spec.Executor
 	// The served model name lets the client proxy route a request that names
 	// it when several engines run (#2412).
 	process.ServedModel = engineServedName(runtime, cfg)
@@ -1889,9 +1889,9 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 func (a *MetalAgent) runtimeExecutor(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, running bool, runtime string,
 ) (ProcessExecutor, *resolvedMetalRuntime, *metalRuntimeProbes, error) {
-	if isVMIsolation(isvc) {
-		if refusal := a.vmIsolationRefusal(runtime); refusal != "" {
-			return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonIsolationNotAvailable, refusal)
+	if isVZExecutor(isvc) {
+		if refusal := a.vzExecutorRefusal(runtime); refusal != "" {
+			return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
 		}
 		return a.vmExecutor, nil, nil, nil
 	}
@@ -2079,9 +2079,9 @@ func (a *MetalAgent) stopManagedProcess(ctx context.Context, process *ManagedPro
 	if process.MetalRuntime != nil {
 		return a.stopMetalRuntimeEngine(process)
 	}
-	// Pick the executor that matches the process's isolation and runtime.
+	// Pick the executor that matches the process's executor and runtime.
 	exec := a.executors[process.Runtime]
-	if process.Isolation == inferencev1alpha1.IsolationVM && a.vmExecutor != nil {
+	if process.Executor == inferencev1alpha1.ExecutorVZ && a.vmExecutor != nil {
 		exec = a.vmExecutor
 	}
 	if exec == nil {
@@ -3308,11 +3308,11 @@ func computeSpecHash(isvc *inferencev1alpha1.InferenceService) string {
 	return specHashWithReplicas(isvc, hashedReplicas(isvc.Spec.Replicas))
 }
 
-// vmSpecHashFields are the spec fields only a spec.isolation vm engine's
+// vmSpecHashFields are the spec fields only a spec.executor vz engine's
 // container reads (buildVMEngineSpec). They are hashed only for a VM service,
 // so a native engine's hash keeps the encoding every adopted record holds.
 type vmSpecHashFields struct {
-	Isolation           string
+	Executor            string
 	Image               string                                           `json:",omitempty"`
 	Command             []string                                         `json:",omitempty"`
 	Args                []string                                         `json:",omitempty"`
@@ -3323,11 +3323,11 @@ type vmSpecHashFields struct {
 }
 
 func vmSpecHash(isvc *inferencev1alpha1.InferenceService) *vmSpecHashFields {
-	if !isVMIsolation(isvc) {
+	if !isVZExecutor(isvc) {
 		return nil
 	}
 	return &vmSpecHashFields{
-		Isolation:           isvc.Spec.Isolation,
+		Executor:            isvc.Spec.Executor,
 		Image:               isvc.Spec.Image,
 		Command:             isvc.Spec.Command,
 		Args:                isvc.Spec.Args,

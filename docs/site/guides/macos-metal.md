@@ -21,7 +21,7 @@ The agent also starts on Linux, experimentally; see
 
 To run an engine's container image in a Linux VM with the Mac's GPU attached
 instead of as a native process, see
-[VM Isolation on Metal](/docs/guides/macos-vm-isolation).
+[The vz Executor on Metal](/docs/guides/macos-vz-executor).
 
 The path, in order:
 

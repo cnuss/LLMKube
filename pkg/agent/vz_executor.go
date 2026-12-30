@@ -39,12 +39,12 @@ const (
 // so the guest's memory does not have to hold the model file.
 const vmLoadMode = "none"
 
-// isVMIsolation reports whether the service's engine runs in a VM.
-func isVMIsolation(isvc *inferencev1alpha1.InferenceService) bool {
-	return isvc.Spec.Isolation == inferencev1alpha1.IsolationVM
+// isVZExecutor reports whether the service's engine runs in a VM.
+func isVZExecutor(isvc *inferencev1alpha1.InferenceService) bool {
+	return isvc.Spec.Executor == inferencev1alpha1.ExecutorVZ
 }
 
-// VMEngineSpec is the engine container a spec.isolation vm service runs:
+// VMEngineSpec is the engine container a spec.executor vz service runs:
 // what a kubelet would run for the service's Pod, rendered by
 // pkg/enginecontainer as the controller renders the Pod.
 type VMEngineSpec struct {
@@ -62,13 +62,13 @@ type VMEngineSpec struct {
 	Args func(guestModelPath string) (args []string, warnings []error)
 }
 
-// vmIsolationRefusal returns why this agent cannot run the service in a VM,
+// vzExecutorRefusal returns why this agent cannot run the service in a VM,
 // or "" when it can.
-func (a *MetalAgent) vmIsolationRefusal(runtime string) string {
+func (a *MetalAgent) vzExecutorRefusal(runtime string) string {
 	if runtime != runtimeLlamaCPP && runtime != runtimeLlamaServer {
-		return fmt.Sprintf("spec.isolation %q runs runtime llamacpp only: runtime %q has no VM image yet; "+
-			"set spec.runtime to llamacpp, or spec.isolation to %q",
-			inferencev1alpha1.IsolationVM, runtime, inferencev1alpha1.IsolationProcess)
+		return fmt.Sprintf("spec.executor %q runs runtime llamacpp only: runtime %q has no VM image yet; "+
+			"set spec.runtime to llamacpp, or spec.executor to %q",
+			inferencev1alpha1.ExecutorVZ, runtime, inferencev1alpha1.ExecutorNative)
 	}
 	if a.vmExecutor == nil {
 		return a.vmUnavailable
@@ -76,7 +76,7 @@ func (a *MetalAgent) vmIsolationRefusal(runtime string) string {
 	return ""
 }
 
-// buildVMEngineSpec renders the engine container for a spec.isolation vm
+// buildVMEngineSpec renders the engine container for a spec.executor vz
 // service. The model path, the unix socket listener and the Metal GPU are
 // what differ from the service's Pod: the model file's directory is mounted
 // read-only at enginecontainer.VMModelGuestDir, the vm subcommand relays the
@@ -91,8 +91,8 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 	var env []string
 	for _, e := range append(enginecontainer.HubOfflineEnv(isvc), isvc.Spec.Env...) {
 		if e.ValueFrom != nil {
-			return nil, fmt.Errorf("spec.env %s uses valueFrom, which spec.isolation %q cannot resolve; set value instead",
-				e.Name, inferencev1alpha1.IsolationVM)
+			return nil, fmt.Errorf("spec.env %s uses valueFrom, which spec.executor %q cannot resolve; set value instead",
+				e.Name, inferencev1alpha1.ExecutorVZ)
 		}
 		env = append(env, e.Name+"="+e.Value)
 	}
@@ -149,14 +149,14 @@ func vmGuestResources(isvc *inferencev1alpha1.InferenceService) (cpus int, memor
 	return cpus, memoryBytes, nil
 }
 
-// withVMGuestMemory adds a spec.isolation vm service's guest memory to its
+// withVMGuestMemory adds a spec.executor vz service's guest memory to its
 // estimate. The estimate itself stays the host-side charge: in a VM the
 // weights and KV cache are GPU blobs the host allocates, as for a native
 // engine. The guest memory holds the image's root filesystem too (pkg/vm
 // boots it as an initramfs). A spec whose resources do not parse adds
 // nothing here; the start refuses it before it is admitted.
 func withVMGuestMemory(estimate MemoryEstimate, isvc *inferencev1alpha1.InferenceService) MemoryEstimate {
-	if !isVMIsolation(isvc) {
+	if !isVZExecutor(isvc) {
 		return estimate
 	}
 	if _, memoryBytes, err := vmGuestResources(isvc); err == nil {
@@ -166,34 +166,34 @@ func withVMGuestMemory(estimate MemoryEstimate, isvc *inferencev1alpha1.Inferenc
 	return estimate
 }
 
-// vmExperimentalRefusal is why a service with spec.isolation vm is refused by
-// an agent started without --enable-experimental-vm.
-const vmExperimentalRefusal = "spec.isolation vm is experimental: start the metal-agent with --enable-experimental-vm"
+// vzExperimentalRefusal is why a service with spec.executor vz is refused by
+// an agent started without --enable-experimental-vz.
+const vzExperimentalRefusal = "spec.executor vz is experimental: start the metal-agent with --enable-experimental-vz"
 
-// buildVMExecutor registers the VM executor when --enable-experimental-vm is
+// buildVMExecutor registers the VM executor when --enable-experimental-vz is
 // set and this agent carries the guest kernel (pkg/vm), and otherwise
-// records why VM isolation is unavailable.
+// records why the vz executor is unavailable.
 func (a *MetalAgent) buildVMExecutor() {
-	if !a.config.EnableExperimentalVM {
-		a.vmUnavailable = vmExperimentalRefusal
+	if !a.config.EnableExperimentalVZ {
+		a.vmUnavailable = vzExperimentalRefusal
 		return
 	}
 	kernel, err := a.guestKernel()
 	if err != nil {
 		a.vmUnavailable = err.Error()
-		a.logger.Warnw("VM isolation unavailable", "reason", a.vmUnavailable)
+		a.logger.Warnw("vz executor unavailable", "reason", a.vmUnavailable)
 		return
 	}
 	command, err := a.vmCommand()
 	if err != nil {
 		a.vmUnavailable = fmt.Sprintf("the agent's own executable is not resolved: %v", err)
-		a.logger.Warnw("VM isolation unavailable", "reason", a.vmUnavailable)
+		a.logger.Warnw("vz executor unavailable", "reason", a.vmUnavailable)
 		return
 	}
 	stateDir, err := resolveStateDir(a.config.StateDir, a.home)
 	if err != nil {
 		a.vmUnavailable = fmt.Sprintf("the agent's state directory is not resolved: %v", err)
-		a.logger.Warnw("VM isolation unavailable", "reason", a.vmUnavailable)
+		a.logger.Warnw("vz executor unavailable", "reason", a.vmUnavailable)
 		return
 	}
 	kernelDir := filepath.Join(stateDir, "bin")
@@ -206,7 +206,7 @@ func (a *MetalAgent) buildVMExecutor() {
 	a.vmExecutor = vmExec
 	a.vmKernelDir = kernelDir
 	a.vmKernel = kernel
-	a.logger.Infow("experimental VM isolation available", "kernel", kernel.SHA256)
+	a.logger.Infow("experimental vz executor available", "kernel", kernel.SHA256)
 }
 
 // agentExecutable is this process's executable with symlinks resolved, so a

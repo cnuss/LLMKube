@@ -218,7 +218,7 @@ type ExecutorConfig struct {
 	// llamacpp and other runtimes.
 	HotCacheMaxSize string
 
-	// VMEngine is the engine container of a spec.isolation vm service, which
+	// VMEngine is the engine container of a spec.executor vz service, which
 	// VMExecutor runs; nil for a native engine.
 	VMEngine *VMEngineSpec
 

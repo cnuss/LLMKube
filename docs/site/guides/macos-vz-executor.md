@@ -1,15 +1,15 @@
 ---
-title: VM Isolation on Metal
+title: The vz Executor on Metal
 description: Run a Metal InferenceService's engine container in a Linux VM with the Mac's GPU attached, the way a kubelet runs a Pod.
 ---
 
-# VM Isolation on Metal
+# The vz Executor on Metal
 
 > **Experimental.** The agent runs VM services only when it is started with
-> `--enable-experimental-vm`.
+> `--enable-experimental-vz`.
 
 By default the [Metal agent](/docs/guides/macos-metal) runs each engine as a
-native process on the Mac. With `spec.isolation: vm` it runs the engine's
+native process on the Mac. With `spec.executor: vz` it runs the engine's
 container image in a Linux VM instead, with the Mac's Metal GPU attached
 through a virtio-gpu device. The VM runs the same image, command, args and env
 the operator would put in the service's Pod. The engine gets the model file's
@@ -27,11 +27,11 @@ There is nothing else to install.
 - A darwin/arm64 release of the Metal agent, which carries the VM's kernel and
   init and is signed with the `com.apple.security.virtualization` entitlement.
   An agent built without them refuses VM services with the
-  `IsolationNotAvailable` status.
-- The agent started with `--enable-experimental-vm`. Without it, VM services
-  are refused with `IsolationNotAvailable`.
+  `ExecutorNotAvailable` status.
+- The agent started with `--enable-experimental-vz`. Without it, VM services
+  are refused with `ExecutorNotAvailable`.
 - A Model with `hardware.accelerator: metal`. The operator refuses
-  `isolation: vm` on any other Model, at admission and at reconcile.
+  `executor: vz` on any other Model, at admission and at reconcile.
 
 ## Run a service in a VM
 
@@ -43,7 +43,7 @@ metadata:
 spec:
   modelRef: qwen3-8b
   runtime: llamacpp
-  isolation: vm
+  executor: vz
   contextSize: 8192
   resources:
     cpu: "4"
@@ -85,8 +85,8 @@ default).
 
 - One GPU tenant per VM: each VM service gets its own VM and its own GPU
   device.
-- Runtime `llamacpp` only for now. Another runtime with `isolation: vm` is
-  refused with `IsolationNotAvailable` until it has a VM image.
+- Runtime `llamacpp` only for now. Another runtime with `executor: vz` is
+  refused with `ExecutorNotAvailable` until it has a VM image.
 - The engine's log is `llmkube-vm-<namespace>-<name>.log` in the model store,
   beside the native engines' logs.
 

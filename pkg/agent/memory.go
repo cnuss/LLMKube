@@ -81,7 +81,7 @@ type MemoryEstimate struct {
 	// KV term was computed, and is included in TotalBytes.
 	RecurrentStateBytes uint64
 
-	// VMGuestBytes is the guest memory of a spec.isolation vm service's VM
+	// VMGuestBytes is the guest memory of a spec.executor vz service's VM
 	// (withVMGuestMemory), included in TotalBytes; zero for a native engine.
 	VMGuestBytes uint64
 

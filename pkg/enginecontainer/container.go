@@ -24,7 +24,7 @@ import (
 )
 
 // LlamaCppVMImage is the default image of a llamacpp service with
-// spec.isolation: vm: llama-server with llama.cpp's Metal backend over
+// spec.executor: vz: llama-server with llama.cpp's Metal backend over
 // metal-virtio's Linux Metal (mtlv) library, built by make
 // build-llmkube-vm-image from pkg/vm/guest. Upstream's llama.cpp images have
 // no Linux Metal path. The tag is the llama.cpp commit the mtlv patch applies

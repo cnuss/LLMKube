@@ -34,10 +34,10 @@ import (
 	"github.com/defilantech/llmkube/pkg/vm"
 )
 
-// vmISVC is the service "svc" with spec.isolation vm.
+// vmISVC is the service "svc" with spec.executor vz.
 func vmISVC() *inferencev1alpha1.InferenceService {
 	isvc := refusalISVC("svc")
-	isvc.Spec.Isolation = inferencev1alpha1.IsolationVM
+	isvc.Spec.Executor = inferencev1alpha1.ExecutorVZ
 	return isvc
 }
 
@@ -183,7 +183,7 @@ func vmRoutingFixture(t *testing.T,
 	return a, llama, vmExec
 }
 
-func TestEnsureProcess_VMIsolationRunsOnTheVMExecutor(t *testing.T) {
+func TestEnsureProcess_VZExecutorRunsOnTheVMExecutor(t *testing.T) {
 	isvc := vmISVC()
 	a, llama, vmExec := vmRoutingFixture(t, isvc)
 
@@ -197,8 +197,8 @@ func TestEnsureProcess_VMIsolationRunsOnTheVMExecutor(t *testing.T) {
 		t.Errorf("VM engine spec = %+v, want the service's container", vmExec.lastCfg.VMEngine)
 	}
 	proc := a.processes["default/svc"]
-	if proc == nil || proc.Isolation != inferencev1alpha1.IsolationVM {
-		t.Fatalf("process = %+v, want one recorded with isolation vm", proc)
+	if proc == nil || proc.Executor != inferencev1alpha1.ExecutorVZ {
+		t.Fatalf("process = %+v, want one recorded with executor vz", proc)
 	}
 
 	if err := a.stopManagedProcess(context.Background(), proc, true); err != nil {
@@ -210,9 +210,9 @@ func TestEnsureProcess_VMIsolationRunsOnTheVMExecutor(t *testing.T) {
 	}
 }
 
-func TestEnsureProcess_ProcessIsolationStaysNative(t *testing.T) {
+func TestEnsureProcess_NativeExecutorStaysNative(t *testing.T) {
 	isvc := refusalISVC("svc")
-	isvc.Spec.Isolation = inferencev1alpha1.IsolationProcess
+	isvc.Spec.Executor = inferencev1alpha1.ExecutorNative
 	a, llama, vmExec := vmRoutingFixture(t, isvc)
 
 	if err := a.ensureProcess(context.Background(), isvc); err != nil {
@@ -224,15 +224,15 @@ func TestEnsureProcess_ProcessIsolationStaysNative(t *testing.T) {
 	}
 }
 
-func TestEnsureProcess_VMIsolationRefusals(t *testing.T) {
+func TestEnsureProcess_VZExecutorRefusals(t *testing.T) {
 	cases := []struct {
 		name    string
 		runtime string
 		noVM    bool
 		want    string
 	}{
-		{name: "an agent started without --enable-experimental-vm", runtime: runtimeLlamaCPP, noVM: true,
-			want: "--enable-experimental-vm"},
+		{name: "an agent started without --enable-experimental-vz", runtime: runtimeLlamaCPP, noVM: true,
+			want: "--enable-experimental-vz"},
 		{name: "a runtime without a VM image", runtime: runtimeOllama, want: `runtime "ollama" has no VM image yet`},
 	}
 	for _, tc := range cases {
@@ -247,8 +247,8 @@ func TestEnsureProcess_VMIsolationRefusals(t *testing.T) {
 			}
 
 			err := a.ensureProcess(context.Background(), isvc)
-			if err == nil || !strings.Contains(err.Error(), EventReasonIsolationNotAvailable) {
-				t.Fatalf("ensureProcess error = %v, want %s", err, EventReasonIsolationNotAvailable)
+			if err == nil || !strings.Contains(err.Error(), EventReasonExecutorNotAvailable) {
+				t.Fatalf("ensureProcess error = %v, want %s", err, EventReasonExecutorNotAvailable)
 			}
 			if llama.starts != 0 || vmExec.starts != 0 {
 				t.Errorf("starts: native %d, VM %d; want none", llama.starts, vmExec.starts)
@@ -258,24 +258,24 @@ func TestEnsureProcess_VMIsolationRefusals(t *testing.T) {
 				types.NamespacedName{Name: "svc", Namespace: "default"}, got); gErr != nil {
 				t.Fatalf("get InferenceService: %v", gErr)
 			}
-			if got.Status.SchedulingStatus != EventReasonIsolationNotAvailable ||
+			if got.Status.SchedulingStatus != EventReasonExecutorNotAvailable ||
 				!strings.Contains(got.Status.SchedulingMessage, tc.want) {
 				t.Errorf("status = %q %q, want %s naming %q", got.Status.SchedulingStatus,
-					got.Status.SchedulingMessage, EventReasonIsolationNotAvailable, tc.want)
+					got.Status.SchedulingMessage, EventReasonExecutorNotAvailable, tc.want)
 			}
 		})
 	}
 }
 
 // TestBuildVMExecutor_RequiresExperimentalFlag: without
-// --enable-experimental-vm there is no executor, and the refusal names the
+// --enable-experimental-vz there is no executor, and the refusal names the
 // flag.
 func TestBuildVMExecutor_RequiresExperimentalFlag(t *testing.T) {
 	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: t.TempDir()})
 	a.buildVMExecutor()
-	if a.vmExecutor != nil || a.vmIsolationRefusal(runtimeLlamaCPP) != vmExperimentalRefusal {
-		t.Fatalf("executor %v, refusal %q; want none and %q", a.vmExecutor, a.vmIsolationRefusal(runtimeLlamaCPP),
-			vmExperimentalRefusal)
+	if a.vmExecutor != nil || a.vzExecutorRefusal(runtimeLlamaCPP) != vzExperimentalRefusal {
+		t.Fatalf("executor %v, refusal %q; want none and %q", a.vmExecutor, a.vzExecutorRefusal(runtimeLlamaCPP),
+			vzExperimentalRefusal)
 	}
 }
 
@@ -283,17 +283,17 @@ func TestBuildVMExecutor_RequiresExperimentalFlag(t *testing.T) {
 // llmkube_vm_embed tag), which every test binary is: no executor, and the
 // refusal says the agent was built without the guest kernel and init.
 func TestBuildVMExecutor_WithoutEmbeddedKernel(t *testing.T) {
-	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: t.TempDir(), EnableExperimentalVM: true})
+	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: t.TempDir(), EnableExperimentalVZ: true})
 	a.buildVMExecutor()
-	if a.vmExecutor != nil || a.vmIsolationRefusal(runtimeLlamaCPP) != vm.ErrNotEmbedded.Error() {
-		t.Fatalf("executor %v, refusal %q; want none and %q", a.vmExecutor, a.vmIsolationRefusal(runtimeLlamaCPP),
+	if a.vmExecutor != nil || a.vzExecutorRefusal(runtimeLlamaCPP) != vm.ErrNotEmbedded.Error() {
+		t.Fatalf("executor %v, refusal %q; want none and %q", a.vmExecutor, a.vzExecutorRefusal(runtimeLlamaCPP),
 			vm.ErrNotEmbedded)
 	}
 }
 
 func TestBuildVMExecutor_WithEmbeddedKernel(t *testing.T) {
 	stateDir := t.TempDir()
-	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: stateDir, EnableExperimentalVM: true})
+	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: stateDir, EnableExperimentalVZ: true})
 	command, kernel := fakeVMCommand(t, "exec sleep 60\n")
 	a.guestKernel = func() (*vm.EmbeddedFile, error) { return kernel, nil }
 	a.vmCommand = func() (string, error) { return command, nil }
@@ -313,14 +313,14 @@ func TestComputeSpecHash_VMFields(t *testing.T) {
 	if computeSpecHash(native) != computeSpecHash(withImage) {
 		t.Error("spec.image changed a native engine's hash; it would restart engines that do not read it")
 	}
-	processIsolation := native.DeepCopy()
-	processIsolation.Spec.Isolation = inferencev1alpha1.IsolationProcess
-	if computeSpecHash(native) != computeSpecHash(processIsolation) {
-		t.Error("the schema default isolation process changed a native engine's hash; the upgrade would restart every engine")
+	nativeExecutor := native.DeepCopy()
+	nativeExecutor.Spec.Executor = inferencev1alpha1.ExecutorNative
+	if computeSpecHash(native) != computeSpecHash(nativeExecutor) {
+		t.Error("the schema default executor native changed a native engine's hash; the upgrade would restart every engine")
 	}
 	vmService := vmISVC()
 	if computeSpecHash(native) == computeSpecHash(vmService) {
-		t.Error("switching to isolation vm does not change the hash; the native engine would keep running")
+		t.Error("switching to executor vz does not change the hash; the native engine would keep running")
 	}
 }
 
@@ -354,7 +354,7 @@ func TestComputeSpecHash_CoversEveryVMEngineField(t *testing.T) {
 		if !setNonZero(reflect.ValueOf(&mut.Spec).Elem().Field(i)) {
 			continue
 		}
-		if field.Name == "Isolation" {
+		if field.Name == "Executor" {
 			continue
 		}
 		if reflect.DeepEqual(baseEngine, render(mut)) {
@@ -366,10 +366,10 @@ func TestComputeSpecHash_CoversEveryVMEngineField(t *testing.T) {
 	}
 }
 
-// TestVMIsolationChargesGuestMemory: a VM service's admission charge, and the
+// TestVZExecutorChargesGuestMemory: a VM service's admission charge, and the
 // re-estimate an adopted engine gets, is the native engine's plus the VM's
 // guest memory.
-func TestVMIsolationChargesGuestMemory(t *testing.T) {
+func TestVZExecutorChargesGuestMemory(t *testing.T) {
 	model := refusalModel()
 	model.Status.Size = "4.0 GiB"
 	guest := uint64(3 << 30)

@@ -457,7 +457,7 @@ build-llmkube-vm-kernel: ## Build the VM guest kernel into $(LLMKUBE_VM_KERNEL) 
 	hack/build-llmkube-vm-guest.sh kernel $(LLMKUBE_VM_KERNEL)
 
 .PHONY: build-llmkube-vm-image
-build-llmkube-vm-image: ## Build the default spec.isolation vm llama.cpp image as an OCI layout in bin/llmkube-llama-mtlv-oci (requires Docker buildx).
+build-llmkube-vm-image: ## Build the default spec.executor vz llama.cpp image as an OCI layout in bin/llmkube-llama-mtlv-oci (requires Docker buildx).
 	hack/build-llmkube-vm-guest.sh image bin/llmkube-llama-mtlv-oci
 
 .PHONY: vm-payload

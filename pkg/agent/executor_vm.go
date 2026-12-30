@@ -34,7 +34,7 @@ import (
 	"github.com/defilantech/llmkube/pkg/vm"
 )
 
-// VMExecutor runs a spec.isolation vm service's engine container in a Linux
+// VMExecutor runs a spec.executor vz service's engine container in a Linux
 // VM, one `llmkube-metal-agent vm` child per InferenceService (pkg/vm). The
 // child listens on the service's TCP port on the engine's bind host and
 // relays it to the engine's unix socket in the guest, so the health check,

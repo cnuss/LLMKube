@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds what spec.isolation vm runs inside the VM, from pkg/vm/guest:
+# Builds what spec.executor vz runs inside the VM, from pkg/vm/guest:
 #
 #   hack/build-llmkube-vm-guest.sh kernel <output file>
 #       The guest kernel: apple/containerization's arm64 config at

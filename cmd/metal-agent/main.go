@@ -106,7 +106,7 @@ type AgentConfig struct {
 	ModelStoreCleanup         string
 	ModelStoreCleanupGrace    time.Duration
 	AllowUnsafeExtraArgs      bool
-	EnableExperimentalVM      bool
+	EnableExperimentalVZ      bool
 	EngineEnvPassthrough      string
 	IngressPort               int
 	StateDir                  string
@@ -894,8 +894,8 @@ func main() {
 	flag.DurationVar(&cfg.ModelStoreCleanupGrace, "model-store-cleanup-grace", agent.DefaultModelStoreCleanupGrace,
 		"How long a download must stay unreferenced before --model-store-cleanup acts on it. An agent restart "+
 			"starts the period again.")
-	flag.BoolVar(&cfg.EnableExperimentalVM, "enable-experimental-vm", false,
-		"Run InferenceServices with spec.isolation vm in a Linux VM with the Mac's Metal GPU (experimental; "+
+	flag.BoolVar(&cfg.EnableExperimentalVZ, "enable-experimental-vz", false,
+		"Run InferenceServices with spec.executor vz in a Linux VM with the Mac's Metal GPU (experimental; "+
 			"Apple silicon, macOS 27 or later). Off, they are refused.")
 	flag.BoolVar(&cfg.AllowUnsafeExtraArgs, "allow-unsafe-extra-args", false,
 		"Relax the extraArgs policy (unknown flags, stray tokens, refused non-listener flags, path checks, "+
@@ -1128,7 +1128,7 @@ func main() {
 		ModelStoreCleanup:         cfg.ModelStoreCleanup,
 		ModelStoreCleanupGrace:    cfg.ModelStoreCleanupGrace,
 		AllowUnsafeExtraArgs:      cfg.AllowUnsafeExtraArgs,
-		EnableExperimentalVM:      cfg.EnableExperimentalVM,
+		EnableExperimentalVZ:      cfg.EnableExperimentalVZ,
 		EngineEnvPassthrough:      engineEnvPassthrough,
 		IngressPort:               cfg.IngressPort,
 		StateDir:                  cfg.StateDir,

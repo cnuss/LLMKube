@@ -32,47 +32,47 @@ import (
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
 
-func vmIsolationISvc(name, modelRef string) *inferencev1alpha1.InferenceService {
+func vzExecutorISvc(name, modelRef string) *inferencev1alpha1.InferenceService {
 	isvc := placementISvc(name, modelRef, "llamacpp")
-	isvc.Spec.Isolation = inferencev1alpha1.IsolationVM
+	isvc.Spec.Executor = inferencev1alpha1.ExecutorVZ
 	return isvc
 }
 
-// TestValidateIsolationPlacement: only the metal-agent runs an engine in a
-// VM, so spec.isolation vm is valid only on a Model the agent picks up.
-func TestValidateIsolationPlacement(t *testing.T) {
+// TestValidateExecutorPlacement: only the metal-agent runs an engine in a
+// VM, so spec.executor vz is valid only on a Model the agent picks up.
+func TestValidateExecutorPlacement(t *testing.T) {
 	tests := []struct {
 		name        string
-		isolation   string
+		executor    string
 		model       *inferencev1alpha1.Model
 		wantErrPart string
 	}{
-		{name: "vm on metal", isolation: "vm", model: placementModel("m", "metal")},
-		{name: "vm on cuda", isolation: "vm", model: placementModel("m", "cuda"), wantErrPart: `accelerator "cuda"`},
-		{name: "vm with no hardware block", isolation: "vm", model: placementModel("m", ""), wantErrPart: "accelerator unset"},
-		{name: "process on cuda", isolation: "process", model: placementModel("m", "cuda")},
-		{name: "unset on cuda", isolation: "", model: placementModel("m", "cuda")},
-		{name: "unknown model is undecidable", isolation: "vm", model: nil},
+		{name: "vz on metal", executor: inferencev1alpha1.ExecutorVZ, model: placementModel("m", "metal")},
+		{name: "vz on cuda", executor: inferencev1alpha1.ExecutorVZ, model: placementModel("m", "cuda"), wantErrPart: `accelerator "cuda"`},
+		{name: "vz with no hardware block", executor: inferencev1alpha1.ExecutorVZ, model: placementModel("m", ""), wantErrPart: "accelerator unset"},
+		{name: "native on cuda", executor: inferencev1alpha1.ExecutorNative, model: placementModel("m", "cuda")},
+		{name: "unset on cuda", executor: "", model: placementModel("m", "cuda")},
+		{name: "unknown model is undecidable", executor: inferencev1alpha1.ExecutorVZ, model: nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			isvc := placementISvc("svc", "m", "llamacpp")
-			isvc.Spec.Isolation = tc.isolation
-			err := validateIsolationPlacement(isvc, tc.model)
+			isvc.Spec.Executor = tc.executor
+			err := validateExecutorPlacement(isvc, tc.model)
 			if tc.wantErrPart == "" {
 				if err != nil {
-					t.Fatalf("validateIsolationPlacement() = %v, want nil", err)
+					t.Fatalf("validateExecutorPlacement() = %v, want nil", err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErrPart) {
-				t.Fatalf("validateIsolationPlacement() = %v, want error containing %q", err, tc.wantErrPart)
+				t.Fatalf("validateExecutorPlacement() = %v, want error containing %q", err, tc.wantErrPart)
 			}
 		})
 	}
 }
 
-func TestQuotaWebhookRejectsVMIsolationOffMetal(t *testing.T) {
+func TestQuotaWebhookRejectsVZExecutorOffMetal(t *testing.T) {
 	ctx := context.Background()
 	scheme := builderTestScheme(t)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testBuilderNs}}
@@ -81,12 +81,12 @@ func TestQuotaWebhookRejectsVMIsolationOffMetal(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(ns, placementModel("gpu-model", "cuda")).Build()
 		v := &InferenceServiceQuotaValidator{Client: c}
-		_, err := v.ValidateCreate(ctx, vmIsolationISvc("svc", "gpu-model"))
+		_, err := v.ValidateCreate(ctx, vzExecutorISvc("svc", "gpu-model"))
 		if err == nil {
 			t.Fatal("expected denial, got admission")
 		}
-		if !strings.Contains(err.Error(), "invalid isolation") || !strings.Contains(err.Error(), "metal") {
-			t.Fatalf("denial must name the isolation and the Metal requirement, got: %v", err)
+		if !strings.Contains(err.Error(), "invalid executor") || !strings.Contains(err.Error(), "metal") {
+			t.Fatalf("denial must name the executor and the Metal requirement, got: %v", err)
 		}
 	})
 
@@ -94,20 +94,20 @@ func TestQuotaWebhookRejectsVMIsolationOffMetal(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(ns, placementModel("mac-model", "metal")).Build()
 		v := &InferenceServiceQuotaValidator{Client: c}
-		if _, err := v.ValidateCreate(ctx, vmIsolationISvc("svc", "mac-model")); err != nil {
+		if _, err := v.ValidateCreate(ctx, vzExecutorISvc("svc", "mac-model")); err != nil {
 			t.Fatalf("vm on a metal Model must be admitted, got: %v", err)
 		}
 	})
 }
 
-// TestReconcileDeploymentRefusesVMIsolationOffMetal is the backstop for
+// TestReconcileDeploymentRefusesVZExecutorOffMetal is the backstop for
 // installs without the validating webhook: off Metal the reconciler would
-// otherwise build a Pod and drop the isolation the CR asked for.
-func TestReconcileDeploymentRefusesVMIsolationOffMetal(t *testing.T) {
+// otherwise build a Pod and drop the executor the CR asked for.
+func TestReconcileDeploymentRefusesVZExecutorOffMetal(t *testing.T) {
 	ctx := context.Background()
 	scheme := builderTestScheme(t)
 	model := placementModel("gpu-model", "cuda")
-	isvc := vmIsolationISvc("vm-on-gpu", "gpu-model")
+	isvc := vzExecutorISvc("vm-on-gpu", "gpu-model")
 
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(model, isvc).
@@ -125,7 +125,7 @@ func TestReconcileDeploymentRefusesVMIsolationOffMetal(t *testing.T) {
 			dep != nil, result)
 	}
 	if err := c.Get(ctx, types.NamespacedName{Name: isvc.Name, Namespace: testBuilderNs}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("no Deployment may be created for spec.isolation vm off Metal, Get err = %v", err)
+		t.Fatalf("no Deployment may be created for spec.executor vz off Metal, Get err = %v", err)
 	}
 
 	stored := &inferencev1alpha1.InferenceService{}
@@ -136,7 +136,7 @@ func TestReconcileDeploymentRefusesVMIsolationOffMetal(t *testing.T) {
 		t.Errorf("status.phase = %q, want %q", stored.Status.Phase, PhaseFailed)
 	}
 	degraded := meta.FindStatusCondition(stored.Status.Conditions, ConditionDegraded)
-	if degraded == nil || !strings.Contains(degraded.Message, "isolation") {
-		t.Errorf("Degraded condition = %+v, want a message naming spec.isolation", degraded)
+	if degraded == nil || !strings.Contains(degraded.Message, "executor") {
+		t.Errorf("Degraded condition = %+v, want a message naming spec.executor", degraded)
 	}
 }

@@ -37,7 +37,7 @@ import (
 const guestKernelName = "llmkube-vm-kernel"
 
 // ErrNotEmbedded is what an agent built without the llmkube_vm_embed tag
-// reports for spec.isolation vm.
+// reports for spec.executor vz.
 var ErrNotEmbedded = errors.New("this metal-agent was built without the VM guest kernel and init, which the " +
 	"darwin/arm64 release builds carry; install a release build, or build one with make build-metal-agent-vm")
 

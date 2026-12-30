@@ -245,13 +245,13 @@ func validateRuntimePlacement(isvc *inferencev1alpha1.InferenceService, model *i
 const inClusterRuntimeList = "llamacpp, llamacpp-router, vllm, sglang, tgi, personaplex, generic, tensorfold, " +
 	"radiance, dluth"
 
-// validateIsolationPlacement rejects spec.isolation vm on a Model the
+// validateExecutorPlacement rejects spec.executor vz on a Model the
 // metal-agent will not pick up: only the agent runs an engine in a VM, so off
 // Metal the reconciler would build a Pod and ignore the field. Like
 // validateRuntimePlacement it runs in the validating webhook and again at
 // reconcile, and a nil Model passes.
-func validateIsolationPlacement(isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model) error {
-	if isvc.Spec.Isolation != inferencev1alpha1.IsolationVM || model == nil || isMetalModel(model) {
+func validateExecutorPlacement(isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model) error {
+	if isvc.Spec.Executor != inferencev1alpha1.ExecutorVZ || model == nil || isMetalModel(model) {
 		return nil
 	}
 	accel := "accelerator unset"
@@ -259,9 +259,9 @@ func validateIsolationPlacement(isvc *inferencev1alpha1.InferenceService, model 
 		accel = fmt.Sprintf("accelerator %q", model.Spec.Hardware.Accelerator)
 	}
 	return fmt.Errorf(
-		"spec.isolation %q is served only by the metal-agent, but Model %q has hardware.%s; "+
-			"set the Model's hardware.accelerator to metal, or set spec.isolation to %q",
-		isvc.Spec.Isolation, model.Name, accel, inferencev1alpha1.IsolationProcess)
+		"spec.executor %q is served only by the metal-agent, but Model %q has hardware.%s; "+
+			"set the Model's hardware.accelerator to metal, or set spec.executor to %q",
+		isvc.Spec.Executor, model.Name, accel, inferencev1alpha1.ExecutorNative)
 }
 
 // runtimeNameLabel returns a stable, lowercase identifier for the runtime

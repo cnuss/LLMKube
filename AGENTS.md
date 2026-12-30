@@ -253,7 +253,7 @@ Use `feat!:` / `fix!:` for breaking changes.
 | `internal/metrics/`     | Prometheus metrics                                |
 | `pkg/agent/`            | Metal-agent process executor and arg builders     |
 | `pkg/enginecontainer/`  | Engine container image, command, args and env, shared by the controller and the agent's VM path |
-| `pkg/vm/`               | The metal-agent's `vm` subcommand for `spec.isolation: vm`: a Linux VM with the Metal GPU device, its guest init, and its guest image and kernel sources |
+| `pkg/vm/`               | The metal-agent's `vm` subcommand for `spec.executor: vz`: a Linux VM with the Metal GPU device, its guest init, and its guest image and kernel sources |
 | `pkg/cli/`              | Cobra CLI commands                                |
 | `api/v1alpha1/`         | Core CRD types (regenerate after editing)         |
 | `api/federation/`       | Federation CRD types                              |
@@ -280,8 +280,8 @@ line must be wired into **all three** of these places, with a test for each:
    `enginecontainer.LlamaCppArgs` (`pkg/enginecontainer/llamacpp.go` and the
    helpers in `pkg/enginecontainer/llamacpp_args.go`). This is the arg
    builder that renders the args for the in-cluster container, and the
-   metal-agent runs the same args in a VM for `spec.isolation: vm`
-   (`buildVMEngineSpec` in `pkg/agent/vm_isolation.go`), so that path needs
+   metal-agent runs the same args in a VM for `spec.executor: vz`
+   (`buildVMEngineSpec` in `pkg/agent/vz_executor.go`), so that path needs
    no wiring of its own.
 2. The metal-agent path:
    `MetalAgent.ensureProcess` -> `buildExecutorConfig` (in

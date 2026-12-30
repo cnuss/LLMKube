@@ -95,7 +95,7 @@ builds:
     env:
       - CGO_ENABLED=0
 
-    # The arm64 agent embeds the VM guest kernel and init for spec.isolation
+    # The arm64 agent embeds the VM guest kernel and init for spec.executor
     # vm (pkg/vm/payload_embed.go), which the release workflow stages in
     # pkg/vm/payload with make vm-payload before GoReleaser runs. The amd64
     # agent builds the stub: VMs with the Metal GPU need Apple silicon.
