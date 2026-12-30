@@ -122,8 +122,13 @@ func Run(opts *Options) (int, error) {
 			return 1, err
 		}
 	}
+	initramfsInfo, err := os.Stat(image.Initramfs)
+	if err != nil {
+		return 1, err
+	}
+	memoryMiB := guestMemoryMiB(opts.MemoryMiB, initramfsInfo.Size())
 	machine, err := newVirtualMachine(virtualMachineConfig{
-		Kernel: opts.Kernel, Initramfs: image.Initramfs, CPUs: opts.CPUs, MemoryMiB: opts.MemoryMiB,
+		Kernel: opts.Kernel, Initramfs: image.Initramfs, CPUs: opts.CPUs, MemoryMiB: memoryMiB,
 		Shares: shares, ConsoleFile: os.Stdout, GPU: gpu,
 	})
 	if err != nil {
@@ -140,8 +145,9 @@ func Run(opts *Options) (int, error) {
 	if err := machine.start(); err != nil {
 		return 1, err
 	}
-	logf("VM started in %s (cpus=%d memory=%dMiB metalGPU=%t)", time.Since(bootStart).Round(time.Millisecond),
-		opts.CPUs, opts.MemoryMiB, opts.MetalGPU)
+	logf("VM started in %s (cpus=%d memory=%dMiB: %dMiB for the engine and %dMiB for its root filesystem, "+
+		"metalGPU=%t)", time.Since(bootStart).Round(time.Millisecond), opts.CPUs, memoryMiB, opts.MemoryMiB,
+		memoryMiB-opts.MemoryMiB, opts.MetalGPU)
 
 	go relayListener(listener, machine)
 	control := &hostControl{machine: machine}
@@ -181,6 +187,14 @@ func Run(opts *Options) (int, error) {
 			return 1, errors.New("the VM stopped without reporting the engine's exit status")
 		}
 	}
+}
+
+// guestMemoryMiB is the VM's memory: the engine's, plus the root
+// filesystem, which the kernel unpacks into tmpfs in guest memory where a
+// Pod's image would stay on disk.
+func guestMemoryMiB(engineMemoryMiB int, initramfsBytes int64) int {
+	const mib = 1 << 20
+	return engineMemoryMiB + int((initramfsBytes+mib-1)/mib)
 }
 
 // recordImageRefusal writes why the image was refused where the agent reads

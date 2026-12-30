@@ -80,3 +80,12 @@ func TestEngineEnvServiceOverridesTheGuestBackend(t *testing.T) {
 		t.Errorf("env = %q, want %q", env, want)
 	}
 }
+
+func TestGuestMemoryAddsTheRootFilesystem(t *testing.T) {
+	if got := guestMemoryMiB(3072, 818500*1024); got != 3072+800 {
+		t.Errorf("guest memory = %d MiB, want the engine's 3072 plus the 800 MiB initramfs", got)
+	}
+	if got := guestMemoryMiB(3072, 1); got != 3073 {
+		t.Errorf("guest memory = %d MiB, want a partial MiB rounded up", got)
+	}
+}

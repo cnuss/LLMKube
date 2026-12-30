@@ -116,11 +116,12 @@ charges a native engine: the weights and KV cache live in GPU memory on the
 host either way. An 8B model at Q4 is about 3 GB of guest memory and 5.5 GB on
 the host.
 
-The image's root filesystem is unpacked into guest memory on every boot, so
-`spec.resources.memory` has to cover it as well as the engine. Upstream's
-llama.cpp image at b11854 takes about 800 MiB (most of it ffmpeg), and the
-mtlv image about 150 MiB. Nothing written inside the VM survives a
-restart.
+The image's root filesystem is unpacked into guest memory on every boot,
+where a Pod's image would stay on disk, so the VM gets its size on top of
+`spec.resources.memory`. Upstream's llama.cpp image at b11854 takes about
+800 MiB (most of it ffmpeg), and the mtlv image about 150 MiB. Memory
+admission does not charge that part yet. Nothing written inside the VM
+survives a restart.
 
 ## Startup
 

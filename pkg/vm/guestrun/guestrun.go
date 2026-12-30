@@ -77,6 +77,17 @@ type Spec struct {
 	NeedsGPUHostVisibleMemory bool `json:"needsGPUHostVisibleMemory,omitempty"`
 }
 
+// MemoryLine is /proc/meminfo's MemTotal and MemAvailable on one line.
+func MemoryLine(meminfo string) string {
+	var fields []string
+	for _, line := range strings.Split(meminfo, "\n") {
+		if strings.HasPrefix(line, "MemTotal:") || strings.HasPrefix(line, "MemAvailable:") {
+			fields = append(fields, strings.Join(strings.Fields(line), " "))
+		}
+	}
+	return strings.Join(fields, ", ")
+}
+
 // KernelLogLacksGPUHostVisibleMemory reports whether the kernel log's
 // virtio-gpu feature line says the device's shared-memory window is unusable
 // ("-host_visible"), which Linux logs when the window is longer than its
