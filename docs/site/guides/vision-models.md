@@ -204,10 +204,13 @@ picks in the "Vision / multimodal" table.
 - `spec.mmproj` is used by the in-cluster `llamacpp` runtime only. Other
   runtimes, including vLLM and SGLang, ignore it; they load a multimodal
   checkpoint's vision weights with the rest of the model.
-- The macOS Metal agent does not read `spec.files` or `spec.mmproj` today.
-  On Metal, pass the projector in `spec.extraArgs` (`--mmproj` and its path),
-  as in the `pvc://` example above. By default the agent only accepts a path
-  that resolves into its model store (`--model-store`); see
+- The macOS Metal agent stages `spec.files` and `spec.mmproj` for its
+  llama-server runtime and passes the projector as `--mmproj`; see
+  ["Multi-file Models"](https://github.com/defilantech/LLMKube/blob/main/deployment/macos/README.md#multi-file-models-specfiles).
+  For a projector already on the Mac, pass it in `spec.extraArgs`
+  (`--mmproj` and its path), as in the `pvc://` example above. By default the
+  agent only accepts a path that resolves into its model store
+  (`--model-store`); see
   [`--allowed-model-roots`](https://github.com/defilantech/LLMKube/blob/main/deployment/macos/README.md#--allowed-model-roots-flag-local-model-paths).
 - `spec.mmproj` and `files` staging from Hugging Face are available since
   LLMKube 0.8.18; `s3://` sources since 0.9.16.

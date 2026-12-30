@@ -56,6 +56,11 @@ spec:
   4 CPUs and 4 GiB.
 - `spec.env` entries need a literal `value`; `valueFrom` cannot be resolved
   outside the cluster.
+- The model is shared read-only into the VM at `/models`. A single file is
+  shared from the directory holding it; a Model with `spec.files` is shared
+  from its staged directory, so split shards, the `spec.mmproj` projector and
+  subdirectories are all in the VM, and the engine is handed `files[0]` and
+  the projector at their paths under `/models`.
 - The engine listens on a unix socket inside the VM. The agent relays it to
   the engine's loopback port, so the relay, health checks and the client proxy
   work as they do for a native engine.

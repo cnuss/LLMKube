@@ -32,6 +32,7 @@ import (
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/apiutil"
 	"github.com/defilantech/llmkube/pkg/enginecontainer"
+	"github.com/defilantech/llmkube/pkg/fileset"
 )
 
 // Deployment construction. Turns an InferenceService + Model pair into the
@@ -440,12 +441,7 @@ func buildPodAnnotations(isvc *inferencev1alpha1.InferenceService, emitScrape bo
 // otherwise it is the primary file, preserving GGUF and llama.cpp behavior.
 // (#1157)
 func servedModelPath(isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model, sc modelStorageConfig) string {
-	if sc.stagedDir != "" &&
-		directoryOrientedRuntime(isvc.Spec.Runtime) &&
-		model.Spec.Format != "" && model.Spec.Format != "gguf" {
-		return sc.stagedDir
-	}
-	return sc.modelPath
+	return fileset.ServedPath(sc.stagedDir, sc.modelPath, model.Spec.Format, directoryOrientedRuntime(isvc.Spec.Runtime))
 }
 
 // servingStorage builds the model storage the serving pod mounts and the paths handed to

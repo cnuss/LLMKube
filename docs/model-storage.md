@@ -303,9 +303,9 @@ Different sources cannot target the same destination. URL query
 parameters are preserved for downloads and do not become part of the filename.
 `fileSha256` keys use the exact entry from `files`, including the full URL.
 
-This uses the in-cluster downloader, including prefetch for URL-only Models.
-The Metal agent and pre-staged PVC/OCI volumes do not support explicit file
-URLs. `mmproj` remains relative to `source`. `HF_TOKEN` is sent only to Hugging
+This uses the in-cluster downloader, including prefetch for URL-only Models,
+and the Metal agent's llama-server staging. Pre-staged PVC/OCI volumes do not
+support explicit file URLs. `mmproj` remains relative to `source`. `HF_TOKEN` is sent only to Hugging
 Face or the configured `HF_ENDPOINT` origin; S3 objects use the Secret's
 `AWS_ENDPOINT_URL`, `AWS_REGION`, and AWS credentials. Changing an explicit
 file URL changes the cache key, preventing reuse of another origin's bytes.

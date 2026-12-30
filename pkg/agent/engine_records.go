@@ -70,6 +70,7 @@ type engineRecord struct {
 	ModelID            string              `json:"modelID,omitempty"`
 	LogPath            string              `json:"logPath,omitempty"`
 	SpecHash           string              `json:"specHash,omitempty"`
+	ModelWeightsDigest string              `json:"modelWeightsDigest,omitempty"`
 	Priority           string              `json:"priority,omitempty"`
 	EvictionProtection bool                `json:"evictionProtection,omitempty"`
 	StartedAt          time.Time           `json:"startedAt,omitzero"`
@@ -138,7 +139,7 @@ func (s *engineRecordStore) WriteRunning(p *ManagedProcess) error {
 	rec := engineRecord{
 		Namespace: p.Namespace, Name: p.Name, State: engineRecordRunning, PID: p.PID, StartToken: tok,
 		Port: p.Port, Runtime: p.Runtime, MetalRuntime: p.MetalRuntime, ModelPath: p.ModelPath, ModelID: p.ModelID,
-		SpecHash: p.SpecHash,
+		SpecHash: p.SpecHash, ModelWeightsDigest: p.ModelWeightsDigest,
 		Priority: p.Priority, EvictionProtection: p.EvictionProtection, StartedAt: p.StartedAt,
 		AdmittedBytes: p.AdmittedBytes, Hailo: &hailo,
 	}
@@ -221,6 +222,18 @@ func (s *engineRecordStore) startToken(pid int) (string, error) {
 
 // read returns the current-version record of namespace/name, if there is a
 // valid one.
+// WriteModelWeightsDigest sets the model weights digest in the record of the
+// running engine pid serves for namespace/name. A record of another process,
+// or none, is left as it is.
+func (s *engineRecordStore) WriteModelWeightsDigest(namespace, name string, pid int, digest string) error {
+	rec, ok := s.read(namespace, name)
+	if !ok || rec.PID != pid || rec.State != engineRecordRunning {
+		return nil
+	}
+	rec.ModelWeightsDigest = digest
+	return s.write(rec)
+}
+
 func (s *engineRecordStore) read(namespace, name string) (engineRecord, bool) {
 	rec, err := s.load(namespace, name)
 	return rec, err == nil && rec.Version == engineRecordVersion

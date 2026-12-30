@@ -27,9 +27,9 @@ import (
 // source+sha256 it was observed against so a spec edit invalidates it. err is
 // a *ModelDigestMismatchError or a *ModelDownloadTooLargeError.
 type digestMismatchEntry struct {
-	source string
-	sha256 string
-	err    error
+	source        string
+	weightsDigest string
+	err           error
 }
 
 // digestMismatchMemo remembers, per Model, the most recent download refusal
@@ -44,8 +44,9 @@ type digestMismatchEntry struct {
 // UPDATED, and the next reconcile re-downloads the entire model (tens of GB)
 // only to fail the identical check again: a download storm.
 //
-// Each entry records the source+sha256 it was observed against, so editing
-// the Model (a corrected source or a corrected sha256) invalidates the memo
+// Each entry records the source and modelWeightsDigest it was observed
+// against, so editing the Model (a corrected source, sha256 or fileSha256)
+// invalidates the memo
 // automatically the next time it is checked, with no explicit "clear on spec
 // change" step needed. Model deletion is detected and cleared at its own call
 // site (the Get in reconcileProcess returning NotFound), which also needs no
@@ -101,24 +102,25 @@ func (m *digestMismatchMemo) forgetISVC(isvcKey string) {
 	delete(m.entries, model)
 }
 
-// record stores a download refusal for model, keyed by the source+sha256 it
-// was observed against. A nil receiver is a silent no-op (see noteRef).
-func (m *digestMismatchMemo) record(model types.NamespacedName, source, sha256 string, err error) {
+// record stores a download refusal for model, keyed by the source and
+// modelWeightsDigest it was observed against. A nil receiver is a silent no-op
+// (see noteRef).
+func (m *digestMismatchMemo) record(model types.NamespacedName, source, weightsDigest string, err error) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.entries[model] = digestMismatchEntry{source: source, sha256: sha256, err: err}
+	m.entries[model] = digestMismatchEntry{source: source, weightsDigest: weightsDigest, err: err}
 }
 
 // check returns the remembered refusal for model if one is on file and it
-// still matches the model's current source+sha256. A stale entry (the source
-// or sha256 changed since it was recorded) is dropped and nil is returned, so
+// still matches the model's current source and modelWeightsDigest. A stale
+// entry (either changed since it was recorded) is dropped and nil is returned, so
 // a spec edit retries the download normally instead of being blocked by a
 // memo of a different, already-fixed problem. A nil receiver reports no
 // memo, exactly like an empty one (see noteRef).
-func (m *digestMismatchMemo) check(model types.NamespacedName, source, sha256 string) error {
+func (m *digestMismatchMemo) check(model types.NamespacedName, source, weightsDigest string) error {
 	if m == nil {
 		return nil
 	}
@@ -128,7 +130,7 @@ func (m *digestMismatchMemo) check(model types.NamespacedName, source, sha256 st
 	if !ok {
 		return nil
 	}
-	if entry.source != source || entry.sha256 != sha256 {
+	if entry.source != source || entry.weightsDigest != weightsDigest {
 		delete(m.entries, model)
 		return nil
 	}

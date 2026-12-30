@@ -18,6 +18,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -61,7 +63,16 @@ type ExecutorConfig struct {
 	// skips verification entirely. A local source (absolute path or
 	// file://) is loaded in place and is never hashed, matching the
 	// controller's out-of-scope treatment of local sources.
-	SHA256      string
+	SHA256 string
+	// ModelFileSet is the Model's spec.files staging, nil for a Model that
+	// names one file in spec.source.
+	ModelFileSet *ModelFileSet
+	// ModelFormat is the Model's spec.format, which picks the path a runtime
+	// that loads a directory is handed (stagedModelFiles.ServedPath).
+	ModelFormat string
+	// MmprojPath is the staged spec.mmproj, passed as --mmproj. StartProcess
+	// sets it after staging; it is empty without spec.mmproj.
+	MmprojPath  string
 	GPULayers   int32
 	ContextSize int
 	Jinja       bool
@@ -393,10 +404,12 @@ func (e *MetalExecutor) SetPort(port int) {
 }
 
 func (e *MetalExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*ManagedProcess, error) {
-	modelPath, err := e.ensureRecordedModel(ctx, config)
+	staged, err := e.ensureRecordedModel(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to ensure model: %w", err)
 	}
+	modelPath := staged.PrimaryPath
+	config.MmprojPath = staged.MmprojPath
 
 	port := e.fixedPort
 	if port == 0 {
@@ -483,8 +496,12 @@ func (e *MetalExecutor) processLogPath(namespace, name string) string {
 
 // ensureRecordedModel is ensureModel plus the download records the model store
 // cleanup works from. The claim comes first, so a cleanup pass that already
-// found the Model unreferenced does not delete the file under this start.
-func (e *MetalExecutor) ensureRecordedModel(ctx context.Context, config ExecutorConfig) (string, error) {
+// found the Model unreferenced does not delete the file under this start. A
+// Model with a file set is staged by stageModelFiles instead.
+func (e *MetalExecutor) ensureRecordedModel(ctx context.Context, config ExecutorConfig) (stagedModelFiles, error) {
+	if config.ModelFileSet != nil {
+		return e.stageModelFiles(ctx, config)
+	}
 	record := e.downloadRecords != nil && !isLocalModelSource(config.ModelSource)
 	slot := modelCacheSlot(e.modelStorePath, config.ModelName, config.ModelSource)
 	var before os.FileInfo
@@ -495,45 +512,67 @@ func (e *MetalExecutor) ensureRecordedModel(ctx context.Context, config Executor
 	if err == nil && record {
 		e.downloadRecords.published(slot, config.Namespace, config.ModelName, before)
 	}
-	return path, err
+	return stagedModelFiles{PrimaryPath: path}, err
 }
 
 func (e *MetalExecutor) ensureModel(
 	ctx context.Context, source, name string, secretRef sourceSecretKey, expectedSHA256 string,
 ) (string, error) {
 	localPath := modelCacheSlot(e.modelStorePath, name, source)
-	local := isLocalModelSource(source)
-
-	// For a source the agent downloads, the cache slot is written only by
-	// this agent, so it is examined with Lstat and anything other than a
-	// regular file there (a planted symlink above all) is refused rather than
-	// followed and loaded. A local source keeps the historical Stat: it is
-	// loaded in place and the allowed-roots policy governs its path, which may
-	// legitimately be a symlink inside a root.
-	stat := os.Lstat
-	if local {
-		stat = os.Stat
-	}
-	info, statErr := stat(localPath)
-	if statErr == nil && !local && !info.Mode().IsRegular() {
-		return "", &ModelCacheEntryNotRegularError{Path: localPath, Mode: info.Mode()}
-	}
-	if statErr == nil && info.Size() > 0 {
-		// A local source is loaded in place, never through the model store's
-		// cache slot, so a file that happens to sit there is not this
-		// source's cache and is never digest-checked. Same for a Model with
-		// no spec.sha256: keep the historical trust-by-presence behavior.
-		if local || expectedSHA256 == "" {
-			e.logger.Debugw("model already downloaded", "path", localPath)
-			return localPath, nil
-		}
-		verified, err := e.verifyCachedDigest(localPath, expectedSHA256)
-		if err != nil {
+	if !isLocalModelSource(source) {
+		if err := e.ensureDownloadedFile(ctx, source, localPath, secretRef, expectedSHA256); err != nil {
 			return "", err
+		}
+		return localPath, nil
+	}
+	// A local source is loaded in place, never through the model store's
+	// cache slot, so a file that happens to sit there is not this source's
+	// cache and is never digest-checked. Its Stat follows links: the
+	// allowed-roots policy governs the path, which may legitimately be a
+	// symlink inside a root.
+	if info, err := os.Stat(localPath); err == nil && info.Size() > 0 {
+		e.logger.Debugw("model already downloaded", "path", localPath)
+		return localPath, nil
+	}
+	// A local source lives on this host and is loaded in place (#1919); the
+	// Model controller marks it Ready without a download for exactly that
+	// reason. Handing it to fetchModel would GET a bare path.
+	return resolveLocalModelSource(source)
+}
+
+// ensureDownloadedFile makes localPath hold the file source names, verified
+// against expectedSHA256 when it is set, downloading it unless a copy from the
+// same source is already there. localPath is written only by this agent, so it
+// is examined with Lstat and anything other than a regular file there (a
+// planted symlink above all) is refused rather than followed and loaded. With
+// no expectedSHA256 a cached copy is trusted by its presence.
+func (e *MetalExecutor) ensureDownloadedFile(
+	ctx context.Context, source, localPath string, secretRef sourceSecretKey, expectedSHA256 string,
+) error {
+	info, statErr := os.Lstat(localPath)
+	if statErr == nil && !info.Mode().IsRegular() {
+		return &ModelCacheEntryNotRegularError{Path: localPath, Mode: info.Mode()}
+	}
+	cached := statErr == nil && info.Size() > 0
+	if cached && cachedForOtherSource(localPath, source) {
+		e.logger.Infow("cached model was downloaded from another source; re-downloading",
+			"path", localPath, "source", source)
+		_ = os.Remove(localPath)
+		_ = os.Remove(sha256StampPath(localPath))
+		cached = false
+	}
+	if cached {
+		verified := expectedSHA256 == ""
+		if !verified {
+			var err error
+			if verified, err = e.verifyCachedDigest(localPath, expectedSHA256); err != nil {
+				return err
+			}
 		}
 		if verified {
 			e.logger.Debugw("model already downloaded", "path", localPath)
-			return localPath, nil
+			e.stampSource(localPath, source)
+			return nil
 		}
 		e.logger.Warnw("cached model failed SHA256 verification; re-downloading",
 			"path", localPath)
@@ -541,24 +580,18 @@ func (e *MetalExecutor) ensureModel(
 		_ = os.Remove(sha256StampPath(localPath))
 	}
 
-	// A local source lives on this host and is loaded in place (#1919); the
-	// Model controller marks it Ready without a download for exactly that
-	// reason. Handing it to fetchModel would GET a bare path.
-	if local {
-		return resolveLocalModelSource(source)
-	}
-
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
-		return "", fmt.Errorf("failed to create model directory: %w", err)
+		return fmt.Errorf("failed to create model directory: %w", err)
 	}
 
 	e.logger.Infow("downloading model", "source", source, "destination", localPath)
 	if err := e.fetchModel(ctx, source, localPath, secretRef, expectedSHA256); err != nil {
-		return "", fmt.Errorf("failed to download model: %w", err)
+		return fmt.Errorf("failed to download model: %w", err)
 	}
+	e.stampSource(localPath, source)
 
 	e.logger.Infow("model downloaded", "path", localPath)
-	return localPath, nil
+	return nil
 }
 
 // ModelCacheEntryNotRegularError reports that the cache slot a downloaded
@@ -592,6 +625,43 @@ func checkModelCacheSlot(localPath string) error {
 		return nil
 	}
 	return &ModelCacheEntryNotRegularError{Path: localPath, Mode: info.Mode()}
+}
+
+// sourceStampPath names the sidecar that records which source the cache slot
+// filePath was downloaded from: <file>.source, holding the SHA-256 of the
+// source string, so a source carrying credentials is not written to disk.
+func sourceStampPath(filePath string) string {
+	return filePath + ".source"
+}
+
+// sourceStampValue is the content of a source stamp for source.
+func sourceStampValue(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:])
+}
+
+// cachedForOtherSource reports whether the cache slot filePath has a source
+// stamp naming a source other than source. A slot with no stamp, written
+// before stamps existed, is trusted as before.
+func cachedForOtherSource(filePath, source string) bool {
+	b, err := os.ReadFile(sourceStampPath(filePath))
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(b)) != sourceStampValue(source)
+}
+
+// stampSource records source as the one the cache slot filePath holds. A
+// symlink planted at the stamp path is refused rather than replaced.
+func (e *MetalExecutor) stampSource(filePath, source string) {
+	stampPath := sourceStampPath(filePath)
+	if fi, err := os.Lstat(stampPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		e.logger.Warnw("refusing to write the model source stamp: it is a symlink", "path", stampPath)
+		return
+	}
+	if err := os.WriteFile(stampPath, []byte(sourceStampValue(source)+"\n"), 0o600); err != nil {
+		e.logger.Warnw("failed to write the model source stamp", "path", stampPath, "error", err)
+	}
 }
 
 // modelCacheSlot is where the llama-server executor caches a downloaded
@@ -1469,6 +1539,15 @@ func appendModeArgs(args []string, mode string, extraArgs []string, defaultPooli
 	return args
 }
 
+// appendMmprojArgs passes the staged multimodal projector as --mmproj, unless
+// extraArgs names one. It mirrors the controller's appendMmprojArgs.
+func appendMmprojArgs(args []string, mmprojPath string, extraArgs []string) []string {
+	if mmprojPath == "" || hasMatchingExtraArg(extraArgs, "mmproj") {
+		return args
+	}
+	return append(args, "--mmproj", mmprojPath)
+}
+
 // buildLlamaServerArgs constructs the command-line argument vector for the
 // llama-server child process. It is split out from StartProcess so it can be
 // unit tested without spawning a real process and so the Apple-Silicon-specific
@@ -1486,6 +1565,8 @@ func buildLlamaServerArgs(modelPath string, port int, config ExecutorConfig) []s
 		"--n-gpu-layers", fmt.Sprintf("%d", gpuLayers),
 		"--ctx-size", fmt.Sprintf("%d", config.ContextSize),
 	}
+
+	args = appendMmprojArgs(args, config.MmprojPath, config.ExtraArgs)
 
 	// --alias: report a clean model ID from /v1/models instead of the on-disk
 	// path. Mirrors LlamaCppBackend.BuildArgs (see the parity test); skip if the

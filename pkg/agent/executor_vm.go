@@ -91,10 +91,12 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 	if config.VMEngine == nil {
 		return nil, errors.New("the VM executor was given a service without a VM engine spec")
 	}
-	modelPath, err := e.models.ensureRecordedModel(ctx, config)
+	staged, err := e.models.ensureRecordedModel(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to ensure model: %w", err)
 	}
+	modelPath := staged.PrimaryPath
+	share := vmModelShareFor(staged)
 	kernelPath, err := e.kernel.EnsureExtracted(e.kernelDir)
 	if err != nil {
 		return nil, err
@@ -104,12 +106,12 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 		return nil, fmt.Errorf("failed to allocate port: %w", err)
 	}
 
-	engineArgs, warnings := config.VMEngine.Args(path.Join(enginecontainer.VMModelGuestDir, filepath.Base(modelPath)))
+	engineArgs, warnings := config.VMEngine.Args(share.guestPath(modelPath), share.guestPath(staged.MmprojPath))
 	for _, warning := range warnings {
 		e.logger.Infow(warning.Error(), "namespace", config.Namespace, "name", config.Name)
 	}
 	listenAddress := net.JoinHostPort(bindHost(config), strconv.Itoa(port))
-	args := e.commandLine(config, kernelPath, filepath.Dir(modelPath), listenAddress, engineArgs)
+	args := e.commandLine(config, kernelPath, share.hostDir, listenAddress, engineArgs)
 	e.logger.Infow("starting VM engine",
 		"image", config.VMEngine.Image, "modelPath", modelPath, "listen", listenAddress,
 		"cpus", config.VMEngine.CPUs, "memoryMiB", config.VMEngine.MemoryMiB, "metalGPU", config.VMEngine.MetalGPU)
@@ -181,6 +183,35 @@ func (e *VMExecutor) StopProcess(pid int) error {
 // vmLogName names the per-process log of a VM: its host side, the guest
 // console and the engine's output.
 const vmLogName = "llmkube-vm"
+
+// vmModelShare is the host directory a VM shares read-only at
+// enginecontainer.VMModelGuestDir.
+type vmModelShare struct {
+	hostDir string
+}
+
+// vmModelShareFor shares a staged file set's directory, so every file it
+// stages (split shards, a projector, subdirectories) is in the guest, and the
+// directory holding a single file.
+func vmModelShareFor(staged stagedModelFiles) vmModelShare {
+	if staged.Dir != "" {
+		return vmModelShare{hostDir: staged.Dir}
+	}
+	return vmModelShare{hostDir: filepath.Dir(staged.PrimaryPath)}
+}
+
+// guestPath is where hostPath, inside the shared directory, is in the guest;
+// "" for an empty hostPath.
+func (s vmModelShare) guestPath(hostPath string) string {
+	if hostPath == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(s.hostDir, hostPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		rel = filepath.Base(hostPath)
+	}
+	return path.Join(enginecontainer.VMModelGuestDir, filepath.ToSlash(rel))
+}
 
 // processLogPath returns the per-process log beside the native engines' logs
 // in the model store.

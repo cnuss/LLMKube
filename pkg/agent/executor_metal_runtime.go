@@ -33,10 +33,11 @@ import (
 	"github.com/defilantech/llmkube/pkg/agent/ingress"
 )
 
-// modelDownloader fetches a downloaded Model source into the model store and
-// returns its path there. MetalExecutor implements it.
+// modelDownloader fetches a downloaded Model source, or stages its spec.files,
+// into the model store and returns where they are. MetalExecutor implements
+// it.
 type modelDownloader interface {
-	ensureRecordedModel(ctx context.Context, config ExecutorConfig) (string, error)
+	ensureRecordedModel(ctx context.Context, config ExecutorConfig) (stagedModelFiles, error)
 }
 
 // metalRuntimeEngine is what the agent keeps about one MetalRuntime service's
@@ -349,7 +350,10 @@ func (e *MetalRuntimeExecutor) processLogPath(metalRuntime, namespace, name stri
 // {modelPath}: an empty spec.source as <store>/<Model name>, a local source
 // (absolute path or file://) as is, a downloaded source (http(s)://, hf://,
 // s3://) at its model store cache slot after the download, and any other
-// source under the model store. The path must exist.
+// source under the model store. A MetalRuntime loads a directory, so a staged
+// spec.files set of a format other than gguf is its staged directory and a
+// gguf set its files[0], as the controller hands a runtime in-cluster. The
+// path must exist.
 func (e *MetalRuntimeExecutor) resolveModelPath(ctx context.Context, config ExecutorConfig) (string, error) {
 	source := config.ModelSource
 	var modelPath string
@@ -365,11 +369,11 @@ func (e *MetalRuntimeExecutor) resolveModelPath(ctx context.Context, config Exec
 		if e.downloader == nil {
 			return "", fmt.Errorf("model source %q needs a download and this agent has no downloader", source)
 		}
-		path, err := e.downloader.ensureRecordedModel(ctx, config)
+		staged, err := e.downloader.ensureRecordedModel(ctx, config)
 		if err != nil {
 			return "", fmt.Errorf("failed to ensure model: %w", err)
 		}
-		return path, nil
+		return staged.ServedPath(config.ModelFormat, true), nil
 	case strings.Contains(source, "://"):
 		return "", fmt.Errorf("model source %q has a scheme MetalRuntimes do not serve as {modelPath} "+
 			"(they serve local paths, model store paths, http(s)://, hf:// and s3://)", source)

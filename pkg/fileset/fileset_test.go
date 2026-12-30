@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+package fileset
 
 import (
 	"reflect"
@@ -30,7 +30,7 @@ func TestResolveFileSet(t *testing.T) {
 		mmproj       string
 		repoFiles    []string
 		destinations map[string]inferencev1alpha1.CacheDestPath
-		want         *StagingPlan
+		want         *Plan
 		wantErr      bool
 	}{
 		{name: "empty returns nil"},
@@ -38,33 +38,36 @@ func TestResolveFileSet(t *testing.T) {
 			name:      "single explicit file",
 			files:     []string{"model.gguf"},
 			repoFiles: []string{"model.gguf"},
-			want:      &StagingPlan{Primary: "model.gguf", Files: []string{"model.gguf"}},
+			want:      &Plan{Primary: "model.gguf", Files: []string{"model.gguf"}},
 		},
 		{
 			name:      "subdirectory preserved",
 			files:     []string{"MTP/weights.gguf"},
 			repoFiles: []string{"MTP/weights.gguf"},
-			want:      &StagingPlan{Primary: "MTP/weights.gguf", Files: []string{"MTP/weights.gguf"}},
+			want:      &Plan{Primary: "MTP/weights.gguf", Files: []string{"MTP/weights.gguf"}},
 		},
 		{
 			name:      "mmproj appended to union",
 			files:     []string{"model.gguf"},
 			mmproj:    "mmproj-F16.gguf",
 			repoFiles: []string{"model.gguf", "mmproj-F16.gguf"},
-			want:      &StagingPlan{Primary: "model.gguf", Files: []string{"model.gguf", "mmproj-F16.gguf"}, Mmproj: "mmproj-F16.gguf", MmprojDest: "mmproj-F16.gguf"},
+			want: &Plan{Primary: "model.gguf", Files: []string{"model.gguf", "mmproj-F16.gguf"},
+				Mmproj: "mmproj-F16.gguf", MmprojDest: "mmproj-F16.gguf"},
 		},
 		{
 			name:      "mmproj deduped",
 			files:     []string{"model.gguf", "mmproj-F16.gguf"},
 			mmproj:    "mmproj-F16.gguf",
 			repoFiles: []string{"model.gguf", "mmproj-F16.gguf"},
-			want:      &StagingPlan{Primary: "model.gguf", Files: []string{"model.gguf", "mmproj-F16.gguf"}, Mmproj: "mmproj-F16.gguf", MmprojDest: "mmproj-F16.gguf"},
+			want: &Plan{Primary: "model.gguf", Files: []string{"model.gguf", "mmproj-F16.gguf"},
+				Mmproj: "mmproj-F16.gguf", MmprojDest: "mmproj-F16.gguf"},
 		},
 		{
 			name:      "primary glob matches one",
 			files:     []string{"model-00001*.gguf", "model-0000*-of-00004.gguf"},
 			repoFiles: []string{"model-00001-of-00004.gguf", "model-00002-of-00004.gguf"},
-			want:      &StagingPlan{Primary: "model-00001-of-00004.gguf", Files: []string{"model-00001-of-00004.gguf", "model-00002-of-00004.gguf"}},
+			want: &Plan{Primary: "model-00001-of-00004.gguf",
+				Files: []string{"model-00001-of-00004.gguf", "model-00002-of-00004.gguf"}},
 		},
 		{
 			name:      "primary glob matches multiple",
@@ -113,15 +116,15 @@ func TestResolveFileSet(t *testing.T) {
 			name:      "secondary glob matching zero is accepted",
 			files:     []string{"model.gguf", "shard-*.gguf"},
 			repoFiles: []string{"model.gguf"},
-			want:      &StagingPlan{Primary: "model.gguf", Files: []string{"model.gguf"}},
+			want:      &Plan{Primary: "model.gguf", Files: []string{"model.gguf"}},
 		},
 		// When repoFileList is nil or empty, existence validation is skipped
-		// for exact paths. The controller may call ResolveFileSet without
+		// for exact paths. The controller may call Resolve without
 		// an HF file listing.
 		{
 			name:  "nil repo list skips exact path validation",
 			files: []string{"model.gguf"},
-			want:  &StagingPlan{Primary: "model.gguf", Files: []string{"model.gguf"}},
+			want:  &Plan{Primary: "model.gguf", Files: []string{"model.gguf"}},
 		},
 		{
 			name:    "mmproj rejects absolute path",
@@ -140,7 +143,7 @@ func TestResolveFileSet(t *testing.T) {
 			files:     []string{"model.gguf"},
 			mmproj:    "",
 			repoFiles: []string{"model.gguf"},
-			want:      &StagingPlan{Primary: "model.gguf", Files: []string{"model.gguf"}},
+			want:      &Plan{Primary: "model.gguf", Files: []string{"model.gguf"}},
 		},
 		{
 			name:    "glob rejected when repoFileList is nil (production path)",
@@ -161,18 +164,20 @@ func TestResolveFileSet(t *testing.T) {
 			name:      "glob expands when repoFileList is provided",
 			files:     []string{"model-??.gguf"},
 			repoFiles: []string{"model-01.gguf", "mmproj.gguf"},
-			want:      &StagingPlan{Primary: "model-01.gguf", Files: []string{"model-01.gguf"}},
+			want:      &Plan{Primary: "model-01.gguf", Files: []string{"model-01.gguf"}},
 		},
 		// spec.fileDestinations (#2654): the destination replaces the derived
 		// path, and the rename rides in Sources so the renderer can still
 		// build the fetch URL from the original source path.
 		{
-			name:         "destination renames a repo file",
-			files:        []string{"weights/model.gguf", "vision/mmproj.gguf"},
-			mmproj:       "vision/mmproj.gguf",
-			repoFiles:    []string{"weights/model.gguf", "vision/mmproj.gguf"},
-			destinations: map[string]inferencev1alpha1.CacheDestPath{"weights/model.gguf": "model.gguf", "vision/mmproj.gguf": "mmproj.gguf"},
-			want: &StagingPlan{
+			name:      "destination renames a repo file",
+			files:     []string{"weights/model.gguf", "vision/mmproj.gguf"},
+			mmproj:    "vision/mmproj.gguf",
+			repoFiles: []string{"weights/model.gguf", "vision/mmproj.gguf"},
+			destinations: map[string]inferencev1alpha1.CacheDestPath{
+				"weights/model.gguf": "model.gguf", "vision/mmproj.gguf": "mmproj.gguf",
+			},
+			want: &Plan{
 				Primary: "model.gguf", Files: []string{"model.gguf", "mmproj.gguf"},
 				Sources: map[string]string{"model.gguf": "weights/model.gguf", "mmproj.gguf": "vision/mmproj.gguf"},
 				Mmproj:  "vision/mmproj.gguf", MmprojDest: "mmproj.gguf",
@@ -183,14 +188,16 @@ func TestResolveFileSet(t *testing.T) {
 			files:        []string{"model.gguf"},
 			repoFiles:    []string{"model.gguf"},
 			destinations: map[string]inferencev1alpha1.CacheDestPath{"model.gguf": "model.gguf"},
-			want:         &StagingPlan{Primary: "model.gguf", Files: []string{"model.gguf"}},
+			want:         &Plan{Primary: "model.gguf", Files: []string{"model.gguf"}},
 		},
 		{
-			name:         "renamed URL entry stages under its destination",
-			files:        []string{"https://huggingface.co/org/repo/resolve/main/vision/mmproj.gguf"},
-			repoFiles:    nil,
-			destinations: map[string]inferencev1alpha1.CacheDestPath{"https://huggingface.co/org/repo/resolve/main/vision/mmproj.gguf": "mmproj.gguf"},
-			want: &StagingPlan{
+			name:      "renamed URL entry stages under its destination",
+			files:     []string{"https://huggingface.co/org/repo/resolve/main/vision/mmproj.gguf"},
+			repoFiles: nil,
+			destinations: map[string]inferencev1alpha1.CacheDestPath{
+				"https://huggingface.co/org/repo/resolve/main/vision/mmproj.gguf": "mmproj.gguf",
+			},
+			want: &Plan{
 				Primary: "mmproj.gguf", Files: []string{"mmproj.gguf"},
 				Sources: map[string]string{"mmproj.gguf": "https://huggingface.co/org/repo/resolve/main/vision/mmproj.gguf"},
 			},
@@ -262,15 +269,15 @@ func TestResolveFileSet(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ResolveFileSet(tc.files, tc.mmproj, tc.repoFiles, tc.destinations)
+			got, err := Resolve(tc.files, tc.mmproj, tc.repoFiles, tc.destinations)
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("ResolveFileSet() error = %v; wantErr %v", err, tc.wantErr)
+				t.Fatalf("Resolve() error = %v; wantErr %v", err, tc.wantErr)
 			}
 			if tc.wantErr {
 				return
 			}
 			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("ResolveFileSet() = %#v; want %#v", got, tc.want)
+				t.Fatalf("Resolve() = %#v; want %#v", got, tc.want)
 			}
 		})
 	}
@@ -285,15 +292,15 @@ func TestStagedCachePath(t *testing.T) {
 		{"MTP/model.gguf", "/models/cache/MTP/model.gguf"},
 	}
 	for _, tc := range cases {
-		if got := stagedCachePath("/models/cache", tc.input); got != tc.want {
-			t.Fatalf("stagedCachePath(%q) = %q; want %q", tc.input, got, tc.want)
+		if got := CachePath("/models/cache", tc.input); got != tc.want {
+			t.Fatalf("CachePath(%q) = %q; want %q", tc.input, got, tc.want)
 		}
 	}
 }
 
 func TestResolveFileSet_MultipleRepositories(t *testing.T) {
 	const external = "https://huggingface.co/Comfy-Org/gemma-4/resolve/main/text_encoders/encoder.safetensors"
-	plan, err := ResolveFileSet([]string{"model.safetensors", external}, "", []string{"model.safetensors"}, nil)
+	plan, err := Resolve([]string{"model.safetensors", external}, "", []string{"model.safetensors"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +311,7 @@ func TestResolveFileSet_MultipleRepositories(t *testing.T) {
 
 func TestStagingPlanFetchURL(t *testing.T) {
 	const base = "https://huggingface.co/org/repo/resolve/main/"
-	plan := &StagingPlan{
+	plan := &Plan{
 		Files: []string{"model.gguf", "mmproj.gguf", "encoder.safetensors"},
 		Sources: map[string]string{
 			"mmproj.gguf":         "vision/mmproj.gguf",
@@ -314,19 +321,20 @@ func TestStagingPlanFetchURL(t *testing.T) {
 	cases := []struct{ name, file, want string }{
 		{"no explicit source resolves against base", "model.gguf", base + "model.gguf"},
 		{"renamed repo path resolves against base", "mmproj.gguf", base + "vision/mmproj.gguf"},
-		{"absolute source is used as-is", "encoder.safetensors", "https://huggingface.co/other/repo/resolve/main/encoder.safetensors"},
+		{"absolute source is used as-is", "encoder.safetensors",
+			"https://huggingface.co/other/repo/resolve/main/encoder.safetensors"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := plan.fetchURL(tc.file, base); got != tc.want {
-				t.Fatalf("fetchURL(%q) = %q; want %q", tc.file, got, tc.want)
+			if got := plan.FetchURL(tc.file, base); got != tc.want {
+				t.Fatalf("FetchURL(%q) = %q; want %q", tc.file, got, tc.want)
 			}
 		})
 	}
 }
 
 func TestStagingPlanOriginNames(t *testing.T) {
-	plan := &StagingPlan{
+	plan := &Plan{
 		Files: []string{"model.gguf", "mmproj.gguf", "encoder.safetensors", "plain.gguf"},
 		Sources: map[string]string{
 			"mmproj.gguf":         "vision/mmproj.gguf",
@@ -334,7 +342,31 @@ func TestStagingPlanOriginNames(t *testing.T) {
 		},
 	}
 	want := []string{"model.gguf", "vision/mmproj.gguf", "vision/encoder.safetensors", "plain.gguf"}
-	if got := plan.originNames(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("originNames() = %v; want %v", got, want)
+	if got := plan.OriginNames(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("OriginNames() = %v; want %v", got, want)
+	}
+}
+
+func TestServedPath(t *testing.T) {
+	const dir, primary = "/models/key", "/models/key/model.safetensors"
+	tests := []struct {
+		name             string
+		stagedDir        string
+		format           string
+		directoryRuntime bool
+		want             string
+	}{
+		{"directory format on a directory runtime", dir, "safetensors", true, dir},
+		{"directory format on a file runtime", dir, "safetensors", false, primary},
+		{"gguf on a directory runtime", dir, "gguf", true, primary},
+		{"no format", dir, "", true, primary},
+		{"no staged directory", "", "safetensors", true, primary},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ServedPath(tt.stagedDir, primary, tt.format, tt.directoryRuntime); got != tt.want {
+				t.Errorf("ServedPath = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
