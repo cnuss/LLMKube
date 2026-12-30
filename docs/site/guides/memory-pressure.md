@@ -1,6 +1,6 @@
 ---
 title: Memory-pressure protection
-description: How the LLMKube Metal agent keeps a Mac from running out of memory. It checks each model against a memory budget before it starts, and a watchdog reports pressure on every InferenceService and evicts only when LLMKube is the cause.
+description: How the LLMKube Metal agent keeps a Mac from running out of memory. It checks each model against a memory budget before it starts, a watchdog reports pressure on every InferenceService and evicts only when LLMKube is the cause, and it restarts an engine that outgrows its memory charge.
 ---
 
 # Memory-pressure protection
@@ -8,8 +8,8 @@ description: How the LLMKube Metal agent keeps a Mac from running out of memory.
 A Mac serving models has no Kubernetes memory accounting: llama-server runs
 as a native process, outside any pod limit. Without protection, an oversized
 model or a runaway warmup can swap-thrash the whole machine and take
-unrelated programs down with it. The Metal agent guards against that in two
-places:
+unrelated programs down with it. The Metal agent guards against that in
+three places:
 
 1. **Before a start**, a pre-flight check charges each model's weights, KV
    cache and overhead against a memory budget and refuses a model that does
@@ -17,6 +17,9 @@ places:
 2. **While models run**, a watchdog samples host memory, reports a
    `MemoryPressure` condition on every InferenceService it manages, and,
    when you opt in, evicts the lowest-priority one before the kernel does.
+3. **For each engine**, the same watchdog holds the engine's measured memory
+   to a limit derived from what admission charged it, and restarts an engine
+   that stays above it.
 
 The recording below shows three llama.cpp services on a kind cluster, one
 with `evictionProtection: true`. The watchdog reaches Critical, reports the
@@ -160,6 +163,71 @@ takes effect without restarting its engine: the agent picks the edit up on
 its next poll of the InferenceService (every 5 seconds), and the watchdog
 ticks after that use it.
 
+## Each engine's memory limit
+
+Eviction reacts to the host running short; it does not notice one engine
+growing past what it was admitted with while the host still has room, a leak
+in the engine or in a vz engine's `vm` process for instance. The engine
+memory limit does. On every watchdog sample the agent compares each engine's
+measured footprint, the per-engine number above (for a vz engine, its `vm`
+process plus the VirtualMachine service holding the guest's memory), with
+its limit:
+
+```
+limit = max(factor × charge, charge + 512 MiB)
+```
+
+`charge` is the memory admission charged the engine when it started; the
+factor is `--engine-memory-limit-factor` (default `1.5`). An engine above its
+limit on every sample for `--engine-memory-limit-window` (default `2m`) is
+stopped and started again through the same path as a health restart: its
+endpoint is withdrawn first, and restarts that keep coming back off from 10
+seconds to 5 minutes. The agent emits a Warning Event with reason
+`EngineMemoryLimitExceeded` that names the footprint, the limit, the factor
+and the charge, and counts the restart in
+`llmkube_metal_agent_engine_memory_limit_restarts_total`. One sample at or
+under the limit starts the window again.
+
+The defaults:
+
+- **Factor 1.5.** The charge already counts the weights, the KV cache at the
+  configured context and the engine's overhead. Half as much again is past
+  what an estimate misses; it is memory the engine was never sized for.
+- **Window 2 minutes**, twelve samples at the default 10-second watchdog
+  interval. It outlasts a load or a long prompt's brief peak, and lets a leak
+  add only two minutes' worth before the restart.
+- **At least 512 MiB over the charge.** A small engine's footprint is mostly
+  fixed overhead (the Metal driver, the runtime) that does not scale with its
+  model, so 1.5 times a 200 MiB charge would restart it for normal use.
+
+It applies to every engine the agent runs as its own process, llama-server,
+MetalRuntime and vz engines among them. It skips the shared oMLX and Ollama daemons, whose footprint is not one model's.
+An engine with no charge (admitted with `--memory-check-mode=warn` after a
+failed estimate) is not limited, and the agent logs that once. An engine
+adopted after an agent restart is limited from its first reconcile, once its
+charge has been re-estimated from its InferenceService and Model.
+
+Set `--engine-memory-limit-window 0` to turn it off, and give either flag to
+`llmkube metal join` with `--agent-arg`. A service can change its factor or
+opt out:
+
+```yaml
+spec:
+  engineMemoryLimit:
+    factor: 2      # this service's limit is twice its charge
+    # disabled: true  # or: never restart it for its footprint
+```
+
+Like `evictionProtection`, an edit takes effect without restarting the
+engine.
+
+**How it relates to the rest.** Eviction is host-wide, opt-in, picks the
+lowest-priority llama-server and keeps it stopped until there is room again;
+the engine limit is per engine, on by default, and restarts the engine that
+grew. Under vz, the guest kernel enforces the guest's RAM on its own and
+OOM-kills inside the VM; the engine limit covers the host side, the `vm`
+process and what it maps, which the guest cannot see.
+
 ## Metrics worth alerting on
 
 The agent serves these on `127.0.0.1:9090/metrics` on the Mac. The
@@ -169,5 +237,6 @@ The agent serves these on `127.0.0.1:9090/metrics` on the Mac. The
 | --- | --- | --- |
 | `llmkube_metal_agent_memory_pressure_level` | gauge | 0 Normal, 1 Warning, 2 Critical. Page on Critical: host memory is under stress. |
 | `llmkube_metal_agent_evictions_total` | counter | Services stopped by the watchdog. A non-zero rate means it is pruning under pressure. |
+| `llmkube_metal_agent_engine_memory_limit_restarts_total{name,namespace}` | counter | Engines restarted for staying above their memory limit. A service that keeps showing up here is leaking or under-charged. |
 | `llmkube_metal_agent_evictions_skipped_total{reason}` | counter | Why an eviction did not happen: `disabled`, `below_guard`, `empty`, `floor`, `all_protected` or `runtime_ineligible`. |
 | `llmkube_metal_agent_process_rss_bytes` | gauge | Memory footprint per managed process (phys_footprint on macOS, RSS on Linux), for capacity planning and spotting the model that is growing. |

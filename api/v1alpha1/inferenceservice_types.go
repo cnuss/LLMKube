@@ -1331,6 +1331,16 @@ type InferenceServiceSpec struct {
 	// +optional
 	EvictionProtection *bool `json:"evictionProtection,omitempty"`
 
+	// EngineMemoryLimit overrides the metal-agent's engine memory limit for
+	// this service: the agent restarts an engine whose measured memory
+	// footprint stays above its limit for --engine-memory-limit-window. Unset
+	// applies the agent's --engine-memory-limit-factor.
+	//
+	// Has no effect when the agent's window is 0 or its memory watchdog is
+	// off, or for the shared oMLX and Ollama daemons.
+	// +optional
+	EngineMemoryLimit *EngineMemoryLimitSpec `json:"engineMemoryLimit,omitempty"`
+
 	// PriorityClassName allows specifying a custom Kubernetes PriorityClass.
 	// Takes precedence over the Priority field if set.
 	// +optional
@@ -1659,6 +1669,21 @@ type SLOSpec struct {
 	// +kubebuilder:validation:Pattern=`^[0-9]+(\.[0-9]+)?$`
 	// +optional
 	LatencyThreshold string `json:"latencyThreshold,omitempty"`
+}
+
+// EngineMemoryLimitSpec is one service's engine memory limit on the
+// metal-agent.
+type EngineMemoryLimitSpec struct {
+	// Disabled exempts the service's engine from the limit.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+
+	// Factor replaces the agent's --engine-memory-limit-factor: the limit is
+	// Factor times the memory the engine was admitted with, and at least that
+	// charge plus 512 MiB.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Factor *float64 `json:"factor,omitempty"`
 }
 
 // InferenceResourceRequirements defines resource requirements for inference

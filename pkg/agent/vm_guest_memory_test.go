@@ -84,16 +84,17 @@ func TestWatchdogCountsVMGuestMemory(t *testing.T) {
 	var stats MemoryStats
 	w := NewMemoryWatchdog(provider, func() []processMemInfo {
 		return []processMemInfo{
-			{Name: "qwen-9b", PID: 10, VM: true},
-			{Name: "small-vm", PID: 20, VM: true},
-			{Name: "native", PID: 30},
-			{Name: "lost-vm", PID: 40, VM: true},
+			{Key: "default/qwen-9b", Name: "qwen-9b", PID: 10, VM: true},
+			{Key: "default/small-vm", Name: "small-vm", PID: 20, VM: true},
+			{Key: "default/native", Name: "native", PID: 30},
+			{Key: "default/lost-vm", Name: "lost-vm", PID: 40, VM: true},
 		}
 	}, func(_ MemoryPressureLevel, s MemoryStats) { stats = s }, defaultTestConfig(), testLogger())
 	w.sample()
 
 	want := map[string]uint64{
-		"qwen-9b": 8 * gibibyte, "small-vm": 4 * gibibyte, "native": 2 * gibibyte, "lost-vm": gibibyte,
+		"default/qwen-9b": 8 * gibibyte, "default/small-vm": 4 * gibibyte,
+		"default/native": 2 * gibibyte, "default/lost-vm": gibibyte,
 	}
 	if !reflect.DeepEqual(stats.ProcessFootprint, want) {
 		t.Errorf("per-engine footprint = %v, want %v", stats.ProcessFootprint, want)

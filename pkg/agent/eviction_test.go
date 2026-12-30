@@ -62,8 +62,8 @@ func TestPickEvictionTarget_TieBreakByFootprint(t *testing.T) {
 		},
 	}
 	footprints := map[string]uint64{
-		"small": 1 << 30,
-		"large": 10 << 30,
+		"default/small": 1 << 30,
+		"default/large": 10 << 30,
 	}
 	target, _ := pickEvictionTarget(processes, footprints)
 	if target == nil || target.Name != "large" {
@@ -118,7 +118,7 @@ func TestPickEvictionTarget_TieBreakByStartedAt(t *testing.T) {
 	}
 	// Same priority and the same footprint, so the tie-break should pick the older
 	// one.
-	footprints := map[string]uint64{"older": 5 << 30, "newer": 5 << 30}
+	footprints := map[string]uint64{"default/older": 5 << 30, "default/newer": 5 << 30}
 	target, _ := pickEvictionTarget(processes, footprints)
 	if target == nil || target.Name != "older" {
 		t.Errorf("expected eviction of older process, got %v", target)

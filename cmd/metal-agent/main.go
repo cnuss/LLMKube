@@ -87,6 +87,8 @@ type AgentConfig struct {
 	MemoryPressureWarning     float64
 	MemoryPressureCritical    float64
 	EvictionEnabled           bool
+	EngineMemoryLimitFactor   float64
+	EngineMemoryLimitWindow   time.Duration
 	MaxWatchFailures          int
 	HealthFailureThreshold    int
 	InferenceServiceAllowlist string
@@ -488,6 +490,55 @@ func validateModelStoreCleanup(cfg *AgentConfig) error {
 	return nil
 }
 
+// configureMemoryWatchdog sets agentCfg's memory watchdog and engine memory
+// limit from cfg's flags. The limit needs the watchdog's samples.
+func configureMemoryWatchdog(cfg *AgentConfig, agentCfg *agent.MetalAgentConfig, logger *zap.SugaredLogger) error {
+	engineMemoryLimit, err := engineMemoryLimitConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if cfg.WatchdogInterval <= 0 {
+		if engineMemoryLimit != nil {
+			logger.Warnw("engine memory limit off: it needs the memory watchdog (--memory-watchdog-interval 0)")
+		}
+		return nil
+	}
+	agentCfg.WatchdogConfig = &agent.MemoryWatchdogConfig{
+		Interval:          cfg.WatchdogInterval,
+		WarningThreshold:  cfg.MemoryPressureWarning,
+		CriticalThreshold: cfg.MemoryPressureCritical,
+	}
+	logger.Infow("memory watchdog enabled",
+		"interval", cfg.WatchdogInterval,
+		"warningThreshold", cfg.MemoryPressureWarning,
+		"criticalThreshold", cfg.MemoryPressureCritical,
+	)
+	agentCfg.EngineMemoryLimit = engineMemoryLimit
+	if engineMemoryLimit != nil {
+		logger.Infow("engine memory limit enabled",
+			"factor", engineMemoryLimit.Factor, "window", engineMemoryLimit.Window)
+	}
+	return nil
+}
+
+// engineMemoryLimitConfig is the engine memory limit
+// --engine-memory-limit-factor and --engine-memory-limit-window set, or nil
+// for a window of 0.
+func engineMemoryLimitConfig(cfg *AgentConfig) (*agent.EngineMemoryLimitConfig, error) {
+	if cfg.EngineMemoryLimitWindow < 0 {
+		return nil, fmt.Errorf("--engine-memory-limit-window %s must not be negative", cfg.EngineMemoryLimitWindow)
+	}
+	if cfg.EngineMemoryLimitWindow == 0 {
+		return nil, nil
+	}
+	if cfg.EngineMemoryLimitFactor < 1 {
+		return nil, fmt.Errorf("--engine-memory-limit-factor %g must be at least 1", cfg.EngineMemoryLimitFactor)
+	}
+	return &agent.EngineMemoryLimitConfig{
+		Factor: cfg.EngineMemoryLimitFactor, Window: cfg.EngineMemoryLimitWindow,
+	}, nil
+}
+
 // parseByteQuantity parses a flag holding a byte count or a Kubernetes quantity
 // (10Gi, 500M, 1073741824) into a whole, non-negative number of bytes.
 func parseByteQuantity(flagName, value string) (int64, error) {
@@ -822,6 +873,14 @@ func main() {
 		"Available memory fraction below which pressure is critical")
 	flag.BoolVar(&cfg.EvictionEnabled, "eviction-enabled", false,
 		"Enable automatic process eviction under critical memory pressure")
+	flag.Float64Var(&cfg.EngineMemoryLimitFactor, "engine-memory-limit-factor", agent.DefaultEngineMemoryLimitFactor,
+		"An engine's memory limit as a multiple of the memory admission charged it; the limit is at "+
+			"least the charge plus 512 MiB. Must be at least 1. A service's spec.engineMemoryLimit "+
+			"overrides it or opts out.")
+	flag.DurationVar(&cfg.EngineMemoryLimitWindow, "engine-memory-limit-window", agent.DefaultEngineMemoryLimitWindow,
+		"How long an engine's measured memory footprint must stay above its limit, on every memory "+
+			"watchdog sample, before the agent stops it and restarts it with a Warning Event (0 to disable). "+
+			"Needs the memory watchdog.")
 	flag.IntVar(&cfg.MaxWatchFailures, "max-watch-failures", agent.DefaultMaxConsecutiveFailures,
 		"Consecutive failed InferenceService lists (one every 5s) after which the agent counts the "+
 			"Kubernetes API as unreachable: it logs that once, keeps every engine serving with its "+
@@ -1151,17 +1210,9 @@ func main() {
 			"metalNode", cfg.MetalNode, "chip", capacity.Chip, "memoryBytes", capacity.MemoryBytes,
 			"gpuCores", capacity.GPUCores, "metalVersion", capacity.MetalVersion)
 	}
-	if cfg.WatchdogInterval > 0 {
-		agentCfg.WatchdogConfig = &agent.MemoryWatchdogConfig{
-			Interval:          cfg.WatchdogInterval,
-			WarningThreshold:  cfg.MemoryPressureWarning,
-			CriticalThreshold: cfg.MemoryPressureCritical,
-		}
-		logger.Infow("memory watchdog enabled",
-			"interval", cfg.WatchdogInterval,
-			"warningThreshold", cfg.MemoryPressureWarning,
-			"criticalThreshold", cfg.MemoryPressureCritical,
-		)
+	if err := configureMemoryWatchdog(cfg, &agentCfg, logger); err != nil {
+		logger.Errorw("invalid engine memory limit setting", "error", err)
+		os.Exit(1)
 	}
 	metalAgent := agent.NewMetalAgent(agentCfg)
 

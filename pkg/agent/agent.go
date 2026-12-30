@@ -166,6 +166,11 @@ type MetalAgentConfig struct {
 	// WatchdogConfig configures the memory pressure watchdog. Nil disables it.
 	WatchdogConfig *MemoryWatchdogConfig
 
+	// EngineMemoryLimit configures the engine memory limit the watchdog's
+	// samples are checked against (engine_memory_limit.go). Nil disables it,
+	// as does a nil WatchdogConfig.
+	EngineMemoryLimit *EngineMemoryLimitConfig
+
 	// EvictionEnabled gates the watchdog's eviction action. When false the
 	// watchdog still updates conditions and metrics but never stops a
 	// process. Default false because killing inference workloads silently
@@ -433,6 +438,13 @@ type MetalAgent struct {
 	// ones the available memory has room for to pressureRestarting and
 	// queues their restart.
 	pressureBlocked map[string]evictedService
+	// engineMemoryOverruns holds the engines above their memory limit on
+	// every sample of their current run, by key. Only the watchdog's
+	// goroutine (enforceEngineMemoryLimits) touches it.
+	engineMemoryOverruns map[string]engineMemoryOverrun
+	// engineMemoryUnchargedLogged holds, by key, the engine whose missing
+	// charge was logged, so it is logged once per engine. Guarded by mu.
+	engineMemoryUnchargedLogged map[string]*ManagedProcess
 	// pressureRestarting holds evicted services whose restart is queued
 	// (queueRestart), until their engine is running or the restart is
 	// cancelled. Their footprint stays reserved against the headroom meanwhile.
@@ -597,6 +609,11 @@ type ManagedProcess struct {
 	// status condition is still patched on protected services so operators
 	// can see system pressure even when their workload is shielded from it.
 	EvictionProtection bool
+
+	// EngineMemoryLimit is the service's spec.engineMemoryLimit, copied at
+	// spawn and refreshed by refreshEvictionPolicy. Nil applies the agent's
+	// EngineMemoryLimitConfig.
+	EngineMemoryLimit *inferencev1alpha1.EngineMemoryLimitSpec
 
 	// Runtime is the inference runtime that spawned this process
 	// (e.g. "llama-server", "mlx-server", "omlx"). Captured at spawn time
@@ -1119,6 +1136,11 @@ func (a *MetalAgent) Start(ctx context.Context) error {
 			a.logger.With("subsystem", "watchdog"),
 		)
 		watchdog.wantNormal = a.hasEvictedWaiting
+		if a.config.EngineMemoryLimit != nil {
+			watchdog.onEngineFootprints = func(footprints map[string]uint64) {
+				a.enforceEngineMemoryLimits(ctx, footprints)
+			}
+		}
 		go watchdog.Run(ctx)
 	}
 
@@ -1453,10 +1475,11 @@ func isvcStopped(isvc *inferencev1alpha1.InferenceService) bool {
 	return isvc.Spec.Replicas != nil && *isvc.Spec.Replicas == 0
 }
 
-// refreshEvictionPolicy copies spec.priority and spec.evictionProtection onto
-// the running engine of key. Neither reaches the engine's arguments, so
-// editing them keeps the engine, but the memory-pressure selector reads them
-// from the process, which otherwise kept the values it started with (#2410).
+// refreshEvictionPolicy copies spec.priority, spec.evictionProtection and
+// spec.engineMemoryLimit onto the running engine of key. None reaches the
+// engine's arguments, so editing them keeps the engine, but the memory-pressure
+// selector and the engine memory limit read them from the process, which
+// otherwise kept the values it started with (#2410).
 // The pressure loop copies each process under a.mu before reading them. The
 // engine record keeps the values from the spawn: an agent that adopts the
 // engine after a restart refreshes them on its first reconcile.
@@ -1467,6 +1490,7 @@ func (a *MetalAgent) refreshEvictionPolicy(key string, isvc *inferencev1alpha1.I
 	if p := a.processes[key]; p != nil {
 		p.Priority = isvc.Spec.Priority
 		p.EvictionProtection = protect
+		p.EngineMemoryLimit = isvc.Spec.EngineMemoryLimit.DeepCopy()
 	}
 }
 
@@ -1832,6 +1856,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	if isvc.Spec.EvictionProtection != nil {
 		process.EvictionProtection = *isvc.Spec.EvictionProtection
 	}
+	process.EngineMemoryLimit = isvc.Spec.EngineMemoryLimit.DeepCopy()
 	// Capture the runtime so deleteProcess and Shutdown can pick the
 	// correct executor even when the agent hosts multiple runtimes (#525).
 	process.Runtime = runtime
@@ -2665,8 +2690,9 @@ func (a *MetalAgent) processMemInfoSnapshot() []processMemInfo {
 	defer a.mu.RUnlock()
 
 	infos := make([]processMemInfo, 0, len(a.processes))
-	for _, p := range a.processes {
+	for key, p := range a.processes {
 		infos = append(infos, processMemInfo{
+			Key:  key,
 			Name: p.Name,
 			PID:  p.PID,
 			VM:   p.Executor == inferencev1alpha1.ExecutorVZ,

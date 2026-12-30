@@ -289,7 +289,7 @@ func TestHandleMemoryPressure_RefreshDuringTickIsNotARace(t *testing.T) {
 		}
 	}
 	stats := MemoryStats{TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
-		ProcessFootprint: map[string]uint64{"svc-a": 40 << 30, "svc-b": 40 << 30}}
+		ProcessFootprint: map[string]uint64{"default/svc-a": 40 << 30, "default/svc-b": 40 << 30}}
 
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {

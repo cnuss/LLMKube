@@ -60,7 +60,7 @@ func TestWatchdog_NormalPressure(t *testing.T) {
 	}
 
 	procs := func() []processMemInfo {
-		return []processMemInfo{{Name: "test-model", PID: 100}}
+		return []processMemInfo{{Key: "default/test-model", Name: "test-model", PID: 100}}
 	}
 
 	w := NewMemoryWatchdog(provider, procs, onPressure, defaultTestConfig(), testLogger())
@@ -278,8 +278,8 @@ func TestWatchdog_ProcessFootprintTracking(t *testing.T) {
 
 	procs := func() []processMemInfo {
 		return []processMemInfo{
-			{Name: "model-a", PID: 100},
-			{Name: "model-b", PID: 200},
+			{Key: "default/model-a", Name: "model-a", PID: 100},
+			{Key: "default/model-b", Name: "model-b", PID: 200},
 		}
 	}
 
@@ -416,17 +416,17 @@ func TestWatchdog_FootprintNotPermittedFallsBackToRSS(t *testing.T) {
 	var stats MemoryStats
 	w := NewMemoryWatchdog(provider, func() []processMemInfo {
 		return []processMemInfo{
-			{Name: "native", PID: 10},
-			{Name: "vm", PID: 20, VM: true},
-			{Name: "other-user", PID: 30},
-			{Name: "unreadable", PID: 40},
+			{Key: "default/native", Name: "native", PID: 10},
+			{Key: "default/vm", Name: "vm", PID: 20, VM: true},
+			{Key: "default/other-user", Name: "other-user", PID: 30},
+			{Key: "default/unreadable", Name: "unreadable", PID: 40},
 		}
 	}, func(_ MemoryPressureLevel, s MemoryStats) { stats = s }, defaultTestConfig(), testLogger())
 	w.wantNormal = func() bool { return true }
 	w.sample()
 	w.sample()
 
-	want := map[string]uint64{"native": 4 << 30, "vm": 4 << 30, "other-user": 2 << 30}
+	want := map[string]uint64{"default/native": 4 << 30, "default/vm": 4 << 30, "default/other-user": 2 << 30}
 	if !reflect.DeepEqual(stats.ProcessFootprint, want) {
 		t.Errorf("per-engine footprint = %v, want %v", stats.ProcessFootprint, want)
 	}
@@ -450,7 +450,7 @@ func TestWatchdog_FootprintNotPermittedWithoutRSSProvider(t *testing.T) {
 	}
 	var stats MemoryStats
 	w := NewMemoryWatchdog(provider, func() []processMemInfo {
-		return []processMemInfo{{Name: "other-user", PID: 30}}
+		return []processMemInfo{{Key: "default/other-user", Name: "other-user", PID: 30}}
 	}, func(_ MemoryPressureLevel, s MemoryStats) { stats = s }, defaultTestConfig(), testLogger())
 	w.wantNormal = func() bool { return true }
 	w.sample()

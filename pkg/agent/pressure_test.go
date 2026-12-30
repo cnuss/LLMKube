@@ -201,7 +201,7 @@ func TestHandleMemoryPressure_EvictsLowestPriorityWhenEnabledAndAboveGuard(t *te
 
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
 		TotalMemory: 100 << 30, TotalFootprint: 80 << 30,
-		ProcessFootprint: map[string]uint64{"svc-low": 30 << 30, "svc-high": 50 << 30},
+		ProcessFootprint: map[string]uint64{"default/svc-low": 30 << 30, "default/svc-high": 50 << 30},
 	})
 
 	a.mu.RLock()
