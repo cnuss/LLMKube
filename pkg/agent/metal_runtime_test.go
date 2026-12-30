@@ -94,6 +94,26 @@ func TestRenderTemplate_RealEngines(t *testing.T) {
 	}
 }
 
+// TestRenderTemplate_ModelPathAndModelDir: {modelPath} and {modelDir} expand
+// on their own and inside longer elements; an unknown placeholder is left
+// alone.
+func TestRenderTemplate_ModelPathAndModelDir(t *testing.T) {
+	values := templateValues{ModelPath: "/store/m/key/model.safetensors", ModelDir: "/store/m/key"}
+	got, err := renderTemplate([]string{"--model", "{modelPath}", "--root={modelDir}", "{modelDir}/tokenizer",
+		"{modelFolder}"}, values)
+	want := []string{"--model", "/store/m/key/model.safetensors", "--root=/store/m/key", "/store/m/key/tokenizer",
+		"{modelFolder}"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("rendered = %q, %v; want %q", got, err, want)
+	}
+	if err := checkPlaceholders("spec.args", []string{"{modelDir}"}, argsPlaceholderNames); err != nil {
+		t.Errorf("spec.args refuses {modelDir}: %v", err)
+	}
+	if err := checkPlaceholders("spec.args", []string{"{modelFolder}"}, argsPlaceholderNames); err == nil {
+		t.Error("spec.args takes the unknown placeholder {modelFolder}")
+	}
+}
+
 func TestRenderTemplate_RefusesMissingValues(t *testing.T) {
 	if _, err := renderTemplate([]string{"--ctx", "{contextSize}"}, templateValues{}); err == nil ||
 		!strings.Contains(err.Error(), "spec.contextSize") {

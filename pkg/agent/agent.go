@@ -1223,7 +1223,6 @@ func buildExecutorConfig(
 		SourceSecret:           sourceSecretKeyFor(model.Namespace, model.Spec.SourceSecretRef),
 		SHA256:                 model.Spec.SHA256,
 		ModelFileSet:           modelFileSetFor(model),
-		ModelFormat:            model.Spec.Format,
 		GPULayers:              base.GPULayers,
 		ContextSize:            base.ContextSize,
 		RopeScalingType:        ropeType,
@@ -3337,17 +3336,15 @@ func (a *MetalAgent) keepRunningEngine(
 }
 
 // modelWeightsDigest is a hash of the Model fields that pin the weights an
-// engine loads, and the format that picks the path it is handed. A change to
-// any of them restarts the engine; the rest of the Model spec does not. Every
-// field is omitempty, so a field added here leaves the digest of a Model that
-// does not set it unchanged.
+// engine loads. A change to any of them restarts the engine; the rest of the
+// Model spec does not. Every field is omitempty, so a field added here leaves
+// the digest of a Model that does not set it unchanged.
 func modelWeightsDigest(model *inferencev1alpha1.Model) string {
 	if model == nil {
 		return ""
 	}
 	pinned := struct {
 		Source           string                                     `json:",omitempty"`
-		Format           string                                     `json:",omitempty"`
 		SHA256           string                                     `json:",omitempty"`
 		Files            []string                                   `json:",omitempty"`
 		Mmproj           string                                     `json:",omitempty"`
@@ -3355,7 +3352,6 @@ func modelWeightsDigest(model *inferencev1alpha1.Model) string {
 		FileDestinations map[string]inferencev1alpha1.CacheDestPath `json:",omitempty"`
 	}{
 		Source:           model.Spec.Source,
-		Format:           model.Spec.Format,
 		SHA256:           model.Spec.SHA256,
 		Files:            model.Spec.Files,
 		Mmproj:           model.Spec.Mmproj,

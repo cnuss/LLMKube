@@ -400,10 +400,10 @@ func (d *recordingDownloader) ensureRecordedModel(_ context.Context, config Exec
 	return stagedModelFiles{PrimaryPath: d.path}, nil
 }
 
-// TestMetalRuntimeResolveModelPath_StagedFileSet: a MetalRuntime is handed the
-// staged directory of a file set whose format is not gguf (a safetensors
-// model with nested files) and files[0] of a gguf set.
-func TestMetalRuntimeResolveModelPath_StagedFileSet(t *testing.T) {
+// TestMetalRuntimeResolveModel_StagedFileSet: for a staged spec.files set a
+// MetalRuntime gets files[0] as {modelPath} and the staged directory, with
+// every staged file inside, as {modelDir}, whatever the format.
+func TestMetalRuntimeResolveModel_StagedFileSet(t *testing.T) {
 	// stagedConfig is cfg for model, staged by a downloader that fetches from
 	// a stand-in for huggingface.co serving files of repo.
 	stagedConfig := func(t *testing.T, repo string, files map[string]string,
@@ -412,53 +412,51 @@ func TestMetalRuntimeResolveModelPath_StagedFileSet(t *testing.T) {
 		serveHFRepo(t, repo, files)
 		e.downloader = hfTestExecutor(t, e.modelStorePath)
 		staged := buildExecutorConfig(refusalISVC("svc"), model, executorBaseConfig{})
-		cfg.ModelSource, cfg.ModelName = staged.ModelSource, staged.ModelName
-		cfg.ModelFileSet, cfg.ModelFormat = staged.ModelFileSet, staged.ModelFormat
+		cfg.ModelSource, cfg.ModelName, cfg.ModelFileSet = staged.ModelSource, staged.ModelName, staged.ModelFileSet
 		return e, cfg
 	}
-
-	t.Run("safetensors with nested files is the staged directory", func(t *testing.T) {
-		files := map[string]string{ //nolint:gosec // G101: tokenizer file names, not credentials
-			"model.safetensors":        "weights",
-			"config.json":              "{}",
-			"encoder/config.json":      "{}",
-			"tokenizer/tokenizer.json": "{}",
-		}
-		model := fileSetModel("example-org/classifier", "safetensors",
-			[]string{"model.safetensors", "config.json", "encoder/config.json", "tokenizer/tokenizer.json"})
-		e, cfg := stagedConfig(t, "example-org/classifier", files, model)
-		got, err := e.resolveModelPath(context.Background(), cfg)
-		want := stagedModelDir(e.modelStorePath, model.Name, cfg.ModelFileSet.StagingKey)
-		if err != nil || got != want {
-			t.Fatalf("resolveModelPath = %q, %v; want the staged directory %q", got, err, want)
-		}
-		for name := range files {
-			if _, err := os.Stat(filepath.Join(got, filepath.FromSlash(name))); err != nil {
-				t.Errorf("%s is not in the directory handed to the MetalRuntime: %v", name, err)
+	for _, tc := range []struct {
+		name    string
+		repo    string
+		format  string
+		files   map[string]string
+		entries []string
+	}{
+		{
+			name: "safetensors with nested files", repo: "example-org/classifier", format: "safetensors",
+			files: map[string]string{ //nolint:gosec // G101: tokenizer file names, not credentials
+				"model.safetensors": "weights", "config.json": "{}",
+				"encoder/config.json": "{}", "tokenizer/tokenizer.json": "{}",
+			},
+			entries: []string{"model.safetensors", "config.json", "encoder/config.json", "tokenizer/tokenizer.json"},
+		},
+		{
+			name: "gguf shards", repo: "Qwen/Qwen3-0.6B-GGUF", format: "gguf",
+			files: map[string]string{
+				"Qwen3-0.6B-Q8_0-00001-of-00002.gguf": "one", "Qwen3-0.6B-Q8_0-00002-of-00002.gguf": "two",
+			},
+			entries: []string{"Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "Qwen3-0.6B-Q8_0-00002-of-00002.gguf"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := fileSetModel(tc.repo, tc.format, tc.entries)
+			e, cfg := stagedConfig(t, tc.repo, tc.files, model)
+			got, err := e.resolveModel(context.Background(), cfg)
+			wantDir := stagedModelDir(e.modelStorePath, model.Name, cfg.ModelFileSet.StagingKey)
+			wantPath := filepath.Join(wantDir, filepath.FromSlash(tc.entries[0]))
+			if err != nil || got.Path != wantPath || got.Dir != wantDir {
+				t.Fatalf("resolveModel = %+v, %v; want {modelPath} %q and {modelDir} %q", got, err, wantPath, wantDir)
 			}
-		}
-	})
-
-	t.Run("gguf set is files[0]", func(t *testing.T) {
-		files := map[string]string{
-			"Qwen3-0.6B-Q8_0-00001-of-00002.gguf": "one", "Qwen3-0.6B-Q8_0-00002-of-00002.gguf": "two",
-		}
-		model := fileSetModel("Qwen/Qwen3-0.6B-GGUF", "gguf",
-			[]string{"Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "Qwen3-0.6B-Q8_0-00002-of-00002.gguf"})
-		e, cfg := stagedConfig(t, "Qwen/Qwen3-0.6B-GGUF", files, model)
-		got, err := e.resolveModelPath(context.Background(), cfg)
-		want := filepath.Join(stagedModelDir(e.modelStorePath, model.Name, cfg.ModelFileSet.StagingKey),
-			"Qwen3-0.6B-Q8_0-00001-of-00002.gguf")
-		if err != nil || got != want {
-			t.Fatalf("resolveModelPath = %q, %v; want files[0] %q", got, err, want)
-		}
-		if _, err := os.Stat(filepath.Join(filepath.Dir(got), "Qwen3-0.6B-Q8_0-00002-of-00002.gguf")); err != nil {
-			t.Errorf("the second shard is not beside files[0]: %v", err)
-		}
-	})
+			for name := range tc.files {
+				if _, err := os.Stat(filepath.Join(got.Dir, filepath.FromSlash(name))); err != nil {
+					t.Errorf("%s is not in {modelDir}: %v", name, err)
+				}
+			}
+		})
+	}
 }
 
-func TestMetalRuntimeResolveModelPath(t *testing.T) {
+func TestMetalRuntimeResolveModel(t *testing.T) {
 	e, cfg, _ := metalRuntimeFixture(t, "exit 0\n")
 	local := filepath.Join(t.TempDir(), "model.gguf")
 	if err := os.WriteFile(local, []byte("gguf"), 0o600); err != nil {
@@ -473,34 +471,71 @@ func TestMetalRuntimeResolveModelPath(t *testing.T) {
 	tests := []struct {
 		source  string
 		want    string
+		wantDir string
 		wantErr string
 	}{
-		{source: "", want: filepath.Join(e.modelStorePath, "qwen-model")},
-		{source: "qwen", want: filepath.Join(e.modelStorePath, "qwen")},
-		{source: local, want: local},
-		{source: "file://" + local, want: local},
-		{source: "https://example.invalid/model.gguf", want: downloaded},
-		{source: "hf://org/repo/model.gguf", want: downloaded},
+		{source: "", want: filepath.Join(e.modelStorePath, "qwen-model"),
+			wantDir: filepath.Join(e.modelStorePath, "qwen-model")},
+		{source: "qwen", want: filepath.Join(e.modelStorePath, "qwen"), wantDir: filepath.Join(e.modelStorePath, "qwen")},
+		{source: local, want: local, wantDir: filepath.Dir(local)},
+		{source: "file://" + local, want: local, wantDir: filepath.Dir(local)},
+		{source: "https://example.invalid/model.gguf", want: downloaded, wantDir: filepath.Dir(downloaded)},
+		{source: "hf://org/repo/model.gguf", want: downloaded, wantDir: filepath.Dir(downloaded)},
 		{source: "missing-dir", wantErr: "not found"},
 		{source: "pvc://claim/model", wantErr: "scheme MetalRuntimes do not serve"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.source, func(t *testing.T) {
 			cfg.ModelSource = tc.source
-			got, err := e.resolveModelPath(context.Background(), cfg)
+			got, err := e.resolveModel(context.Background(), cfg)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("resolveModelPath = %q, %v; want an error containing %q", got, err, tc.wantErr)
+					t.Fatalf("resolveModel = %+v, %v; want an error containing %q", got, err, tc.wantErr)
 				}
 				return
 			}
-			if err != nil || got != tc.want {
-				t.Fatalf("resolveModelPath = %q, %v; want %q", got, err, tc.want)
+			if err != nil || got.Path != tc.want || got.Dir != tc.wantDir {
+				t.Fatalf("resolveModel = %+v, %v; want {modelPath} %q and {modelDir} %q", got, err, tc.want, tc.wantDir)
 			}
 		})
 	}
 	if want := []string{"https://example.invalid/model.gguf", "hf://org/repo/model.gguf"}; !reflect.DeepEqual(
 		downloader.sources, want) {
 		t.Errorf("downloads = %q, want exactly the http(s) and hf sources %q", downloader.sources, want)
+	}
+}
+
+// TestMetalRuntimeStartProcess_ModelDirInExtraArgs: {modelPath} and
+// {modelDir} expand in spec.args and in spec.extraArgs, and a model only
+// extraArgs names is resolved too.
+func TestMetalRuntimeStartProcess_ModelDirInExtraArgs(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	e, cfg, _ := metalRuntimeFixture(t, recordCmd(`for a in "$@"; do echo "$a"; done`, argsFile)+"exec sleep 60\n")
+	model := filepath.Join(e.modelStorePath, "qwen", "model.safetensors")
+	if err := os.WriteFile(model, []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ModelSource = "qwen/model.safetensors"
+	cfg.MetalRuntime.Spec.Args = []string{"--port={port}", "--weights={modelPath}"}
+	cfg.ExtraArgs = []string{"--root", "{modelDir}"}
+	port := readyPathPort(t)
+	e.allocatePort = func() (int, error) { return port, nil }
+
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	t.Cleanup(func() { _ = e.StopProcess(proc.PID) })
+	want := []string{fmt.Sprintf("--port=%d", port), "--weights=" + model, "--root", filepath.Dir(model)}
+	if got := readLines(t, argsFile); !reflect.DeepEqual(got, want) {
+		t.Errorf("engine argv = %q, want %q", got, want)
+	}
+
+	cfg.MetalRuntime.Spec.Args = []string{"--port={port}"}
+	if !usesModelPlaceholder(cfg.MetalRuntime, cfg.ExtraArgs) {
+		t.Error("a {modelDir} only spec.extraArgs carries does not resolve the model")
+	}
+	if usesModelPlaceholder(cfg.MetalRuntime, []string{"--name", "{name}"}) {
+		t.Error("a template without {modelPath} or {modelDir} resolves the model")
 	}
 }

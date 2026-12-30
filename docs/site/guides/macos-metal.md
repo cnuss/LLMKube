@@ -1024,7 +1024,8 @@ these placeholders, whole or inside a longer argument:
 
 | Placeholder | Value |
 |---|---|
-| `{modelPath}` | The Model's file or directory: an absolute `spec.source` as is, a relative one under the model store, an empty one as `<store>/<Model name>`; an `http(s)://`, `hf://` or `s3://` source is downloaded into the model store first, as for llama.cpp. A Model with `spec.files` is staged first: `{modelPath}` is its staged directory when `spec.format` is not `gguf` (a safetensors model with nested `tokenizer/` files is the folder), and `files[0]` of a GGUF set, the path the controller hands a runtime in-cluster. It can be an engine's own config file, such as Strata's run profile. The agent resolves the model only for a MetalRuntime that uses `{modelPath}`. |
+| `{modelPath}` | The Model's file or directory: an absolute `spec.source` as is, a relative one under the model store, an empty one as `<store>/<Model name>`; an `http(s)://`, `hf://` or `s3://` source is downloaded into the model store first, as for llama.cpp. A Model with `spec.files` is staged first, and `{modelPath}` is its `files[0]`, whatever the format, as llama-server is handed. It can be an engine's own config file, such as Strata's run profile. |
+| `{modelDir}` | The directory holding the Model's files: the staged directory `<store>/<model>/<key>` of a `spec.files` set, with every staged file and subdirectory in it; a `{modelPath}` that is itself a directory; otherwise the directory holding the file. Use it for an engine that loads a model folder (a safetensors model with `tokenizer/` files). Not in probes. |
 | `{port}` | The loopback port the agent picks for a binary, or `daemon.port`. |
 | `{bindHost}` | The address a binary must listen on (`127.0.0.1` unless the agent runs with `--legacy-direct-endpoints`). `args` only. |
 | `{servedModel}` | The model name clients send: `spec.modelRef` for a binary; for a daemon, its id for the Model (see [Daemons](#daemons)). |
@@ -1032,7 +1033,9 @@ these placeholders, whole or inside a longer argument:
 | `{memoryMiB}` | The memory the agent charges the service, in MiB. Not in probes. |
 | `{name}`, `{namespace}` | The InferenceService's name and namespace. |
 
-`spec.extraArgs` of the InferenceService takes the placeholders of `args`.
+`spec.extraArgs` of the InferenceService takes the placeholders of `args`. The
+agent resolves the model only for a service whose MetalRuntime templates or
+`spec.extraArgs` use `{modelPath}` or `{modelDir}`.
 `env` is added to the environment of the engine, its exec handlers and its
 exec probes, as literal values. An unknown placeholder or an invalid probe is
 refused when a service starts, with `RuntimeNotAvailable`.

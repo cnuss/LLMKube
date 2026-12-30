@@ -150,10 +150,8 @@ func TestStageModelFiles_GGUFShardSet(t *testing.T) {
 	if staged.PrimaryPath != want {
 		t.Errorf("PrimaryPath = %q, want %q", staged.PrimaryPath, want)
 	}
-	for _, directoryRuntime := range []bool{false, true} {
-		if got := staged.ServedPath("gguf", directoryRuntime); got != want {
-			t.Errorf("ServedPath(gguf, %v) = %q, want files[0] %q", directoryRuntime, got, want)
-		}
+	if staged.ModelDir() != staged.Dir {
+		t.Errorf("ModelDir = %q, want the staged directory %q", staged.ModelDir(), staged.Dir)
 	}
 }
 
@@ -191,11 +189,9 @@ func TestStageModelFiles_NestedDirectorySet(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, body)
 		}
 	}
-	if got := staged.ServedPath("safetensors", true); got != staged.Dir {
-		t.Errorf("ServedPath(safetensors, directory runtime) = %q, want the staged directory %q", got, staged.Dir)
-	}
-	if got := staged.ServedPath("safetensors", false); got != filepath.Join(staged.Dir, "model.safetensors") {
-		t.Errorf("ServedPath(safetensors, file runtime) = %q, want files[0]", got)
+	if staged.PrimaryPath != filepath.Join(staged.Dir, "model.safetensors") || staged.ModelDir() != staged.Dir {
+		t.Errorf("PrimaryPath = %q, ModelDir = %q; want files[0] and the staged directory", staged.PrimaryPath,
+			staged.ModelDir())
 	}
 }
 

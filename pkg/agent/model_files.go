@@ -69,11 +69,13 @@ type stagedModelFiles struct {
 	MmprojPath string
 }
 
-// ServedPath is the model path a runtime is handed, the rule the controller
-// applies in-cluster: Dir for a runtime that loads a directory when the format
-// is not gguf, else PrimaryPath.
-func (s stagedModelFiles) ServedPath(format string, directoryRuntime bool) string {
-	return fileset.ServedPath(s.Dir, s.PrimaryPath, format, directoryRuntime)
+// ModelDir is the directory holding every staged file: Dir for a file set,
+// the directory holding the file for a single file.
+func (s stagedModelFiles) ModelDir() string {
+	if s.Dir != "" {
+		return s.Dir
+	}
+	return filepath.Dir(s.PrimaryPath)
 }
 
 // stagedModelDir is where the file set of the Model named modelName stages:

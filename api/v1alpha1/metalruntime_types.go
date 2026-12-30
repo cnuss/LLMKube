@@ -37,10 +37,12 @@ import (
 // only InferenceServices that set spec.image.
 //
 // The argument template takes these placeholders, each replaced by the value
-// for the InferenceService: {modelPath}, {port}, {bindHost}, {contextSize},
-// {servedModel}, {memoryMiB}, {name} and {namespace}. An exec lifecycle
-// handler takes the same ones but {bindHost}; an exec probe takes {port},
-// {servedModel}, {modelPath}, {name} and {namespace}.
+// for the InferenceService: {modelPath}, {modelDir}, {port}, {bindHost},
+// {contextSize}, {servedModel}, {memoryMiB}, {name} and {namespace}.
+// {modelPath} is the model's file (files[0] of a staged spec.files set) and
+// {modelDir} the directory holding its files (the staged directory of a set).
+// An exec lifecycle handler takes the same ones but {bindHost}; an exec probe
+// takes {port}, {servedModel}, {modelPath}, {name} and {namespace}.
 // +kubebuilder:validation:XValidation:rule="!(has(self.binary) && has(self.daemon))",message="set at most one of binary and daemon; with neither, each InferenceService's spec.image is the engine"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.args)",message="args are the argument template of binary; a daemon loads and unloads models with lifecycle.postStart and lifecycle.preStop"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || (has(self.lifecycle) && has(self.lifecycle.postStart) && has(self.lifecycle.preStop))",message="a daemon needs lifecycle.postStart, which loads a model into it, and lifecycle.preStop, which unloads it"
@@ -61,7 +63,9 @@ type MetalRuntimeSpec struct {
 	// Args is the argument template binary, or the image's entrypoint, is
 	// started with. The InferenceService's spec.extraArgs follows them, with
 	// the same placeholders replaced; extraArgs may not set a flag args passes
-	// {bindHost} or {port} with.
+	// {bindHost} or {port} with. {modelPath} is the model's file (files[0] of a
+	// staged spec.files set) and {modelDir} the directory holding its files
+	// (the staged directory of a set).
 	// +kubebuilder:validation:MaxItems=256
 	// +listType=atomic
 	// +optional

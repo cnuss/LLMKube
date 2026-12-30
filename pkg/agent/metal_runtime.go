@@ -41,6 +41,7 @@ import (
 // of the InferenceService it serves.
 const (
 	placeholderModelPath   = "modelPath"
+	placeholderModelDir    = "modelDir"
 	placeholderPort        = "port"
 	placeholderBindHost    = "bindHost"
 	placeholderContextSize = "contextSize"
@@ -52,7 +53,7 @@ const (
 
 // argsPlaceholderNames are the placeholders spec.args takes.
 var argsPlaceholderNames = []string{
-	placeholderModelPath, placeholderPort, placeholderBindHost, placeholderContextSize,
+	placeholderModelPath, placeholderModelDir, placeholderPort, placeholderBindHost, placeholderContextSize,
 	placeholderServedModel, placeholderName, placeholderNamespace, placeholderMemoryMiB,
 }
 
@@ -60,7 +61,7 @@ var argsPlaceholderNames = []string{
 // takes: spec.args's but {bindHost}, which only a process the agent starts
 // binds.
 var lifecyclePlaceholderNames = []string{
-	placeholderModelPath, placeholderPort, placeholderContextSize, placeholderServedModel,
+	placeholderModelPath, placeholderModelDir, placeholderPort, placeholderContextSize, placeholderServedModel,
 	placeholderName, placeholderNamespace, placeholderMemoryMiB,
 }
 
@@ -325,7 +326,12 @@ func withMetalRuntimeProbeDefaults(probes metalRuntimeProbes) metalRuntimeProbes
 // templateValues are the values the placeholders of a MetalRuntime's
 // templates take for one InferenceService.
 type templateValues struct {
-	ModelPath   string
+	// ModelPath is the model's file: files[0] of a staged set, or the single
+	// file.
+	ModelPath string
+	// ModelDir is the directory holding the model's files: the staged
+	// directory of a set, or the directory holding the single file.
+	ModelDir    string
 	Port        int
 	BindHost    string
 	ContextSize int
@@ -352,6 +358,7 @@ func renderTemplate(template []string, values templateValues) ([]string, error) 
 	}
 	placeholderValues := map[string]string{
 		placeholderModelPath:   values.ModelPath,
+		placeholderModelDir:    values.ModelDir,
 		placeholderPort:        strconv.Itoa(values.Port),
 		placeholderBindHost:    values.BindHost,
 		placeholderContextSize: strconv.Itoa(values.ContextSize),

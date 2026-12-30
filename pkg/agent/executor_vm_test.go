@@ -265,9 +265,9 @@ func TestVMModelShare(t *testing.T) {
 	for host, guest := range map[string]string{
 		set.PrimaryPath: "/models/Q8_0/model-00001-of-00002.gguf",
 		filepath.Join(dir, "Q8_0", "model-00002-of-00002.gguf"): "/models/Q8_0/model-00002-of-00002.gguf",
-		set.MmprojPath:                      "/models/mmproj-F16.gguf",
-		set.ServedPath("safetensors", true): "/models",
-		"":                                  "",
+		set.MmprojPath: "/models/mmproj-F16.gguf",
+		set.ModelDir(): "/models",
+		"":             "",
 	} {
 		if share.hostDir != dir || share.guestPath(host) != guest {
 			t.Errorf("share %q: guestPath(%q) = %q, want %q", share.hostDir, host, share.guestPath(host), guest)
@@ -292,7 +292,7 @@ func TestVMStartProcess_StagedFileSet(t *testing.T) {
 		[]string{"Q8_0/Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen3-0.6B-Q8_0-00002-of-00002.gguf"})
 	model.Spec.Mmproj = "mmproj-F16.gguf"
 	staged := buildExecutorConfig(refusalISVC("svc"), model, executorBaseConfig{})
-	cfg.ModelSource, cfg.ModelFileSet, cfg.ModelFormat = staged.ModelSource, staged.ModelFileSet, staged.ModelFormat
+	cfg.ModelSource, cfg.ModelFileSet = staged.ModelSource, staged.ModelFileSet
 	dir := stagedModelDir(e.models.modelStorePath, cfg.ModelName, cfg.ModelFileSet.StagingKey)
 	for _, name := range []string{
 		"Q8_0/Qwen3-0.6B-Q8_0-00001-of-00002.gguf", "Q8_0/Qwen3-0.6B-Q8_0-00002-of-00002.gguf", "mmproj-F16.gguf",

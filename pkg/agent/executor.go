@@ -67,9 +67,6 @@ type ExecutorConfig struct {
 	// ModelFileSet is the Model's spec.files staging, nil for a Model that
 	// names one file in spec.source.
 	ModelFileSet *ModelFileSet
-	// ModelFormat is the Model's spec.format, which picks the path a runtime
-	// that loads a directory is handed (stagedModelFiles.ServedPath).
-	ModelFormat string
 	// MmprojPath is the staged spec.mmproj, passed as --mmproj. StartProcess
 	// sets it after staging; it is empty without spec.mmproj.
 	MmprojPath  string

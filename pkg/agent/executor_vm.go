@@ -202,10 +202,7 @@ type vmModelShare struct {
 // stages (split shards, a projector, subdirectories) is in the guest, and the
 // directory holding a single file.
 func vmModelShareFor(staged stagedModelFiles) vmModelShare {
-	if staged.Dir != "" {
-		return vmModelShare{hostDir: staged.Dir}
-	}
-	return vmModelShare{hostDir: filepath.Dir(staged.PrimaryPath)}
+	return vmModelShare{hostDir: staged.ModelDir()}
 }
 
 // guestPath is where hostPath, inside the shared directory, is in the guest;

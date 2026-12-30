@@ -61,7 +61,9 @@ spec:
                   Args is the argument template binary, or the image's entrypoint, is
                   started with. The InferenceService's spec.extraArgs follows them, with
                   the same placeholders replaced; extraArgs may not set a flag args passes
-                  {bindHost} or {port} with.
+                  {bindHost} or {port} with. {modelPath} is the model's file (files[0] of a
+                  staged spec.files set) and {modelDir} the directory holding its files
+                  (the staged directory of a set).
                 items:
                   type: string
                 maxItems: 256

@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -128,15 +129,16 @@ func (e *MetalRuntimeExecutor) StartProcess(ctx context.Context, config Executor
 	if config.MetalRuntimeProbes != nil {
 		probes = *config.MetalRuntimeProbes
 	}
-	var modelPath string
-	if rt.usesPlaceholder(placeholderModelPath) {
+	var model metalRuntimeModel
+	if usesModelPlaceholder(rt, config.ExtraArgs) {
 		var err error
-		if modelPath, err = e.resolveModelPath(ctx, config); err != nil {
+		if model, err = e.resolveModel(ctx, config); err != nil {
 			return nil, err
 		}
 	}
 	values := templateValues{
-		ModelPath:   modelPath,
+		ModelPath:   model.Path,
+		ModelDir:    model.Dir,
 		BindHost:    bindHost(config),
 		ContextSize: config.ContextSize,
 		ServedModel: metalRuntimeServedName(config),
@@ -349,15 +351,35 @@ func (e *MetalRuntimeExecutor) processLogPath(metalRuntime, namespace, name stri
 	return filepath.Join(e.modelStorePath, fmt.Sprintf("metalruntime-%s-%s-%s.log", metalRuntime, namespace, name))
 }
 
-// resolveModelPath returns the model path a MetalRuntime serves as
-// {modelPath}: an empty spec.source as <store>/<Model name>, a local source
-// (absolute path or file://) as is, a downloaded source (http(s)://, hf://,
-// s3://) at its model store cache slot after the download, and any other
-// source under the model store. A MetalRuntime loads a directory, so a staged
-// spec.files set of a format other than gguf is its staged directory and a
-// gguf set its files[0], as the controller hands a runtime in-cluster. The
-// path must exist.
-func (e *MetalRuntimeExecutor) resolveModelPath(ctx context.Context, config ExecutorConfig) (string, error) {
+// usesModelPlaceholder reports whether the MetalRuntime's templates or
+// extraArgs carry {modelPath} or {modelDir}, so the model must be resolved.
+func usesModelPlaceholder(rt *resolvedMetalRuntime, extraArgs []string) bool {
+	for _, placeholder := range []string{placeholderModelPath, placeholderModelDir} {
+		token := "{" + placeholder + "}"
+		if rt.usesPlaceholder(placeholder) || slices.ContainsFunc(extraArgs, func(arg string) bool {
+			return strings.Contains(arg, token)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// metalRuntimeModel is the model a MetalRuntime serves: Path as {modelPath}
+// and Dir as {modelDir}.
+type metalRuntimeModel struct {
+	Path string
+	Dir  string
+}
+
+// resolveModel returns the model a MetalRuntime serves. {modelPath} is an
+// empty spec.source as <store>/<Model name>, a local source (absolute path or
+// file://) as is, a downloaded source (http(s)://, hf://, s3://) at its model
+// store cache slot after the download, and any other source under the model
+// store; for a staged spec.files set it is files[0]. {modelDir} is the staged
+// directory of a set, a {modelPath} that is a directory, or the directory
+// holding the file. The path must exist.
+func (e *MetalRuntimeExecutor) resolveModel(ctx context.Context, config ExecutorConfig) (metalRuntimeModel, error) {
 	source := config.ModelSource
 	var modelPath string
 	switch {
@@ -366,27 +388,32 @@ func (e *MetalRuntimeExecutor) resolveModelPath(ctx context.Context, config Exec
 	case isLocalModelSource(source):
 		modelPath = filepath.Clean(localSourcePath(source))
 		if !filepath.IsAbs(modelPath) {
-			return "", fmt.Errorf("local model source %q must be an absolute path on this host", modelPath)
+			return metalRuntimeModel{}, fmt.Errorf("local model source %q must be an absolute path on this host", modelPath)
 		}
 	case isDownloadedModelSource(source):
 		if e.downloader == nil {
-			return "", fmt.Errorf("model source %q needs a download and this agent has no downloader", source)
+			return metalRuntimeModel{}, fmt.Errorf("model source %q needs a download and this agent has no downloader",
+				source)
 		}
 		staged, err := e.downloader.ensureRecordedModel(ctx, config)
 		if err != nil {
-			return "", fmt.Errorf("failed to ensure model: %w", err)
+			return metalRuntimeModel{}, fmt.Errorf("failed to ensure model: %w", err)
 		}
-		return staged.ServedPath(config.ModelFormat, true), nil
+		return metalRuntimeModel{Path: staged.PrimaryPath, Dir: staged.ModelDir()}, nil
 	case strings.Contains(source, "://"):
-		return "", fmt.Errorf("model source %q has a scheme MetalRuntimes do not serve as {modelPath} "+
+		return metalRuntimeModel{}, fmt.Errorf("model source %q has a scheme MetalRuntimes do not serve as {modelPath} "+
 			"(they serve local paths, model store paths, http(s)://, hf:// and s3://)", source)
 	default:
 		modelPath = filepath.Join(e.modelStorePath, source)
 	}
-	if _, err := os.Stat(modelPath); err != nil {
-		return "", fmt.Errorf("MetalRuntime model not found at %s: %w", modelPath, err)
+	info, err := os.Stat(modelPath)
+	if err != nil {
+		return metalRuntimeModel{}, fmt.Errorf("MetalRuntime model not found at %s: %w", modelPath, err)
 	}
-	return modelPath, nil
+	if info.IsDir() {
+		return metalRuntimeModel{Path: modelPath, Dir: modelPath}, nil
+	}
+	return metalRuntimeModel{Path: modelPath, Dir: filepath.Dir(modelPath)}, nil
 }
 
 // isDownloadedModelSource reports whether the agent downloads source into
