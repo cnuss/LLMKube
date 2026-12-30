@@ -53,6 +53,12 @@ type proxyBackend struct {
 	servedModel string
 	// modelID is the shared daemon's model identifier (oMLX, Ollama).
 	modelID string
+	// apiPrefix replaces the /v1 of a request path to this child: a daemon
+	// MetalRuntime's spec.daemon.apiPrefix.
+	apiPrefix string
+	// engineRoutes are the routes this child serves beyond its runtime's
+	// allowlist: a MetalRuntime's spec.routes.
+	engineRoutes []ingress.EngineRoute
 }
 
 // backendProvider lists the inference children the client proxy can forward
@@ -125,7 +131,7 @@ func (p *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if b, ok = p.routeByModel(w, r, bs); !ok {
 			return
 		}
-		if !ingress.Allowed(b.runtime, r.Method, r.URL.EscapedPath()) {
+		if !ingress.Allowed(b.runtime, r.Method, r.URL.EscapedPath(), b.engineRoutes...) {
 			clientProxyRequests.WithLabelValues("path_forbidden").Inc()
 			writeClientProxyError(w, http.StatusForbidden, "path is not allowed for this runtime")
 			return
@@ -137,7 +143,7 @@ func (p *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// see the matching call in pkg/agent/ingress/server.go's ServeHTTP. Every
 	// host-side client reaches this listener over plaintext HTTP/1.1.
 	_ = http.NewResponseController(w).EnableFullDuplex()
-	rp := p.reverseProxy(b.addr)
+	rp := p.reverseProxy(b.addr, b.apiPrefix)
 	sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	rp.ServeHTTP(sw, r)
 	clientProxyRequests.WithLabelValues(statusClass(sw.status)).Inc()
@@ -147,7 +153,7 @@ func (p *ClientProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // rawPath, so a path no child serves is refused before the body is read.
 func anyAllowed(bs []proxyBackend, method, rawPath string) bool {
 	for _, b := range bs {
-		if ingress.Allowed(b.runtime, method, rawPath) {
+		if ingress.Allowed(b.runtime, method, rawPath, b.engineRoutes...) {
 			return true
 		}
 	}
@@ -172,11 +178,12 @@ func anyAllowed(bs []proxyBackend, method, rawPath string) bool {
 // an engine that upgrades unsolicited still never reaches the caller as a
 // 101; ErrorHandler turns that refusal into the same 502 JSON body as any
 // other upstream failure.
-func (p *ClientProxy) reverseProxy(addr string) *httputil.ReverseProxy {
+func (p *ClientProxy) reverseProxy(addr, apiPrefix string) *httputil.ReverseProxy {
 	target := &url.URL{Scheme: "http", Host: addr}
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
+			ingress.WithAPIPrefix(pr.Out.URL, apiPrefix)
 			pr.Out.Header.Del("Upgrade")
 			pr.Out.Header.Del("Connection")
 			pr.Out.Trailer = nil
