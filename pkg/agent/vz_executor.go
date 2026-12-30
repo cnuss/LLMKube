@@ -18,7 +18,6 @@ package agent
 
 import (
 	"fmt"
-	"math/bits"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -130,70 +129,35 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 // heap beyond the buffers vmPromptMemoryBytes counts.
 const vmGuestReservedBytes = 512 << 20
 
-// llamaServerDefaultCtxCheckpoints is llama-server's --ctx-checkpoints when
-// none is given (common/common.h n_ctx_checkpoints, llama.cpp b11854).
-const llamaServerDefaultCtxCheckpoints = 32
-
-// appendVMPromptMemoryArgs bounds what a chat engine's llama-server keeps in
-// the guest's memory beyond its loaded model, which llama.cpp does not size
-// to the memory it has: the host-RAM prompt cache, --cache-ram MiB (8192 by
-// default), and up to --ctx-checkpoints context checkpoints per slot (32 by
-// default), each a copy of a hybrid model's recurrent state or a
-// sliding-window model's SWA cache (contextCheckpointBytes), outside the
-// cache's limit. Both live in the guest under API Remoting, and a guest that
-// fills is killed by its OOM killer. The checkpoints get at most half of
-// vmPromptMemoryBytes, the cache the rest. A flag already in args (extraArgs)
-// or its LLAMA_ARG_ variable in spec.env is kept, and the checkpoints it sets
-// are charged. A model whose checkpoints the header cannot size gets
-// --ctx-checkpoints 0, which costs a model that makes none nothing. Embedding
-// and rerank services keep the --cache-ram 0 of their mode and make no
-// checkpoints.
+// appendVMPromptMemoryArgs sizes a chat engine's prompt cache and context
+// checkpoints (planPromptMemory) to vmPromptMemoryBytes: under API Remoting
+// both live in the guest, and a guest that fills is killed by its OOM
+// killer. A setting in args (extraArgs) or its LLAMA_ARG_ variable in
+// spec.env is kept. A model whose checkpoints the header cannot size gets
+// --ctx-checkpoints 0. Embedding and rerank services keep the --cache-ram 0
+// of their mode and make no checkpoints.
 func appendVMPromptMemoryArgs(args []string, isvc *inferencev1alpha1.InferenceService,
 	guestMemoryBytes uint64, metalGPU bool, modelShape attentionShape) []string {
 	if isvc.Spec.Mode == inferencev1alpha1.ServingModeEmbedding || isvc.Spec.Mode == inferencev1alpha1.ServingModeRerank {
 		return args
 	}
-	promptMemoryBytes := vmPromptMemoryBytes(args, guestMemoryBytes, metalGPU, modelShape)
 	slots := uint64(llamaServerAutoSlots)
 	if value, ok := llamaArgValue(args, "--parallel", "-np"); ok {
 		if parsed, err := strconv.ParseUint(value, 10, 32); err == nil && parsed > 0 {
 			slots = parsed
 		}
 	}
-
 	cacheTypeK, _ := llamaArgValue(args, "--cache-type-k", "-ctk")
 	cacheTypeV, _ := llamaArgValue(args, "--cache-type-v", "-ctv")
-	checkpointBytes := modelShape.contextCheckpointBytes(cacheTypeK, cacheTypeV)
-	checkpointsValue, checkpointsSet := llamaArgValue(args, "--ctx-checkpoints", "-ctxcp", "--swa-checkpoints")
-	if !checkpointsSet {
-		checkpointsValue, checkpointsSet = envVarValue(isvc, "LLAMA_ARG_CTX_CHECKPOINTS")
-	}
-	var checkpoints uint64
-	switch {
-	case checkpointsSet:
-		checkpoints = llamaServerDefaultCtxCheckpoints
-		if parsed, err := strconv.ParseUint(checkpointsValue, 10, 32); err == nil {
-			checkpoints = parsed
+	serviceSetting := func(flags []string, envVar string) (string, bool) {
+		if value, set := llamaArgValue(args, flags...); set {
+			return value, true
 		}
-	case checkpointBytes == 0:
-		args = append(args, "--ctx-checkpoints", "0")
-	default:
-		if overflow, slotCheckpointBytes := bits.Mul64(slots, checkpointBytes); overflow == 0 {
-			checkpoints = min(llamaServerDefaultCtxCheckpoints, promptMemoryBytes/2/slotCheckpointBytes)
-		}
-		args = append(args, "--ctx-checkpoints", strconv.FormatUint(checkpoints, 10))
+		return envVarValue(isvc, envVar)
 	}
-
-	if _, cacheSet := envVarValue(isvc, "LLAMA_ARG_CACHE_RAM"); cacheSet ||
-		enginecontainer.HasFlag(args, "--cache-ram", "-cram") {
-		return args
-	}
-	var cacheBytes uint64
-	if overflow, checkpointsTotal := bits.Mul64(slots*checkpoints, checkpointBytes); overflow == 0 &&
-		checkpointsTotal < promptMemoryBytes {
-		cacheBytes = promptMemoryBytes - checkpointsTotal
-	}
-	return append(args, "--cache-ram", strconv.FormatUint(cacheBytes>>20, 10))
+	limits := planPromptMemory(vmPromptMemoryBytes(args, guestMemoryBytes, metalGPU, modelShape), slots,
+		modelShape.contextCheckpointBytes(cacheTypeK, cacheTypeV), serviceSetting, true)
+	return limits.appendArgs(args)
 }
 
 // vmPromptMemoryBytes is the guest memory a VM engine's prompt cache and

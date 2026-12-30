@@ -1276,7 +1276,8 @@ it first, so both then use it when it verifies.
 ### Memory budgets
 
 The agent estimates each model's memory cost (weights + KV cache +
-overhead) before spawning `llama-server`. If the model won't fit
+overhead, plus a chat engine's prompt cache, below) before spawning
+`llama-server`. If the model won't fit
 in the configured budget, the agent refuses to start it and marks
 the InferenceService with `status.schedulingStatus: InsufficientMemory`.
 Like every refusal, it is re-checked on a backoff of up to a minute,
@@ -1412,6 +1413,29 @@ The estimate charges the total `--ctx-size` pool: llama-server shares
 that pool across `--parallel` slots rather than multiplying it, so the
 KV term does not scale with slot count. A hybrid model's recurrent
 state, above, is per sequence and does.
+
+A chat engine's `llama-server` also keeps a prompt cache in host memory,
+8 GiB by default (`--cache-ram 8192`). It also keeps up to 32 context
+checkpoints per slot (`--ctx-checkpoints 32`), outside the cache's limit.
+A checkpoint copies a hybrid model's recurrent state, or the last
+`attention.sliding_window` tokens of a sliding-window model's KV cache
+(Gemma 3). Neither shrinks as the Mac fills, so the agent gives every
+native `llama-server` chat engine both limits explicitly and charges them
+in its estimate. Its budget is a quarter of the model's weights, at most
+1 GiB: enough to keep a few prompts' KV state without taking host memory
+from the other engines and the system. The checkpoints get at most half of
+the budget, the cache the rest. When the header does not give a checkpoint
+size (no recurrent state or sliding window, or the first start before the
+file is on the Mac), `--ctx-checkpoints` is left at llama-server's
+default and not charged. A `--cache-ram` or `--ctx-checkpoints` in
+`spec.extraArgs` replaces the agent's and is charged as set (`-1`, no
+limit, as 8 GiB). Embedding and rerank services keep `--cache-ram 0` and
+are charged nothing for it. MetalRuntime and other runtimes' engines are
+not `llama-server` and are not charged this term. A `spec.executor: vz`
+engine's cache and checkpoints are sized to its guest memory instead (see
+the vz executor guide). After an upgrade an adopted engine's re-estimated
+charge includes the term; if that no longer fits, the engine keeps serving
+and is reported as above, and its next restart passes the limits.
 
 A Model parsed by an older controller keeps the
 embedding-width estimate in its `status.gguf` until its metadata is

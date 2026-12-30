@@ -1799,6 +1799,9 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	})
 	cfg.BindHost = a.engineBindHost()
 	cfg.AdmittedMemoryBytes = admittedEstimate.TotalBytes
+	if limits, ok := a.nativePromptMemoryLimits(isvc, admittedEstimate); ok {
+		cfg.PromptMemory = &limits
+	}
 	cfg.MetalRuntime = metalRuntime
 	cfg.MetalRuntimeProbes = metalRuntimeProbes
 	cfg.EngineImage = metalRuntimeEngineImage(isvc, metalRuntime)
@@ -3093,6 +3096,7 @@ func (a *MetalAgent) estimateModelMemory(
 			KVHeadLayers:        shape.KVHeadLayers,
 			RecurrentStateBytes: recurrentState,
 		})
+	estimate.ContextCheckpointBytes = shape.contextCheckpointBytes(cacheTypeK, cacheTypeV)
 	if notCounted != "" && contextSize > defaultContextSize {
 		estimate.KVCacheNotCounted = notCounted
 		if a.ggufShapes.warnOnce(model.Namespace + "/" + model.Name + ": " + notCounted) {

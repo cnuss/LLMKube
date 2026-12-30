@@ -659,13 +659,18 @@ func TestVZExecutorChargesGuestMemory(t *testing.T) {
 	}
 	vmService := vmISVC()
 	vmService.Spec.Resources = &inferencev1alpha1.InferenceResourceRequirements{Memory: "3Gi"}
+	// The native engine's prompt memory, a quarter of the 4 GiB model, is in
+	// the VM's guest instead.
+	const nativePromptMemory = uint64(1 << 30)
 	nativeAdmitted, nativeEstimate := charge(refusalISVC("svc"))
 	vmAdmitted, vmEstimate := charge(vmService)
-	if nativeAdmitted == 0 || vmAdmitted != nativeAdmitted+guest {
-		t.Errorf("admitted: native %d, VM %d; want the VM to add %d", nativeAdmitted, vmAdmitted, guest)
+	if nativeAdmitted == 0 || vmAdmitted != nativeAdmitted-nativePromptMemory+guest {
+		t.Errorf("admitted: native %d, VM %d; want the VM to add %d for the native prompt memory's %d",
+			nativeAdmitted, vmAdmitted, guest, nativePromptMemory)
 	}
-	if vmEstimate != nativeEstimate+guest {
-		t.Errorf("re-estimate: native %d, VM %d; want the VM to add %d", nativeEstimate, vmEstimate, guest)
+	if vmEstimate != nativeEstimate-nativePromptMemory+guest {
+		t.Errorf("re-estimate: native %d, VM %d; want the VM to add %d for the native prompt memory's %d",
+			nativeEstimate, vmEstimate, guest, nativePromptMemory)
 	}
 }
 

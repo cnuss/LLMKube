@@ -95,6 +95,17 @@ type MemoryEstimate struct {
 	// KV term was computed, and is included in TotalBytes.
 	RecurrentStateBytes uint64
 
+	// ContextCheckpointBytes is the most one llama-server context checkpoint
+	// of a sequence holds (attentionShape.contextCheckpointBytes), not in
+	// TotalBytes; 0 when the shape cannot size it or the model makes none.
+	ContextCheckpointBytes uint64
+
+	// PromptMemoryBytes is what a native llama-server chat engine's prompt
+	// cache and context checkpoints may fill under their limits
+	// (withNativePromptMemory), included in TotalBytes; zero for every other
+	// engine.
+	PromptMemoryBytes uint64
+
 	// VMGuestBytes is the guest memory of a spec.executor vz service's VM
 	// (withVMGuestMemory), included in TotalBytes; zero for a native engine.
 	VMGuestBytes uint64
