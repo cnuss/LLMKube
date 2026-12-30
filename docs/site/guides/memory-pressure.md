@@ -148,6 +148,40 @@ hold:
   waits 1 minute, then 2, 4 and so on up to 30 minutes, and a service that
   stays up for 10 minutes starts from no wait again.
 
+## Priority at admission: preemption
+
+Eviction acts on measured pressure. Admission acts on charges: a start that
+does not fit the memory budget next to the engines already running is
+refused with `InsufficientMemory`, whatever their priority. With
+`--memory-preemption-enabled` (off by default, like eviction, because it
+stops running engines), such a start stops lower-priority engines on the
+same agent instead, when that makes it fit, after Kubernetes pod
+preemption:
+
+- Only an engine of strictly lower `spec.priority` than the starting
+  service is stopped, never one of equal or higher priority, never one with
+  `spec.evictionProtection: true`, and never a model in a shared daemon
+  (oMLX, Ollama, a daemon MetalRuntime).
+- Engines are taken lowest priority first, then largest charge, until the
+  start fits; then every one the start still fits without is kept.
+- When stopping every candidate would not make the start fit, nothing is
+  stopped and the start is refused as before.
+- A stopped service gets `status.schedulingStatus: PreemptedForMemory` and
+  a Warning Event naming the service that preempted it. Its endpoint is
+  withdrawn before its engine stops.
+- It restarts like an evicted service, on the rules above, once its charge
+  fits this host's budget again. Its restart is an admission like any other:
+  it can preempt only engines of lower priority than its own, so it never
+  preempts the service that stopped it.
+
+Only a start preempts, whether a first start, a restart after a crash or a
+spec change. The 30-second serving-budget refit and the re-estimate of an
+adopted engine report a charge that does not fit and stop nothing.
+
+Preemption needs the watchdog (`--memory-watchdog-interval` above 0), whose
+Normal samples restart the services it stops; the agent refuses to start
+with `--memory-preemption-enabled` and no watchdog.
+
 ## Turn on eviction
 
 These are flags on the agent on the Mac, not Helm values. Give them to
@@ -156,6 +190,7 @@ These are flags on the agent on the Mac, not Helm values. Give them to
 ```bash
 llmkube metal join llmkube://... \
   --agent-arg eviction-enabled=true \
+  --agent-arg memory-preemption-enabled=true \
   --agent-arg memory-pressure-critical=0.10 \
   --agent-arg memory-pressure-warning=0.20
 ```
@@ -192,5 +227,6 @@ The agent serves these on `127.0.0.1:9090/metrics` on the Mac. The
 | --- | --- | --- |
 | `llmkube_metal_agent_memory_pressure_level` | gauge | 0 Normal, 1 Warning, 2 Critical. Page on Critical: host memory is under stress. |
 | `llmkube_metal_agent_evictions_total` | counter | Services stopped by the watchdog. A non-zero rate means it is pruning under pressure. |
+| `llmkube_metal_agent_memory_preemptions_total` | counter | Engines stopped so a higher-priority start fits the memory budget (`--memory-preemption-enabled`). |
 | `llmkube_metal_agent_evictions_skipped_total{reason}` | counter | Why an eviction did not happen: `disabled`, `below_guard`, `empty`, `floor`, `all_protected` or `runtime_ineligible`. |
 | `llmkube_metal_agent_process_rss_bytes` | gauge | Memory footprint per managed process (phys_footprint on macOS, RSS on Linux), for capacity planning and spotting the model that is growing. |

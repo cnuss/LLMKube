@@ -371,8 +371,9 @@ func (a *MetalAgent) updateMemoryPressureCondition(
 		reason = ReasonMemoryCritical
 	}
 	// If we're patching after an eviction, override the reason: the user
-	// cares more that we evicted than what level fired it.
-	if a.isPressureBlocked(key.String()) {
+	// cares more that we evicted than what level fired it. A preempted
+	// service reports its stop on SchedulingStatus instead.
+	if a.isEvictedByWatchdog(key.String()) {
 		reason = ReasonEvicted
 	}
 
@@ -396,6 +397,15 @@ func (a *MetalAgent) withdrawStoppingEndpoint(ctx context.Context, p *ManagedPro
 		return
 	}
 	a.withdrawEndpoint(ctx, p.Name, p.Namespace)
+}
+
+// isEvictedByWatchdog reports whether key is blocked after a watchdog
+// eviction, not a preemption.
+func (a *MetalAgent) isEvictedByWatchdog(key string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	svc, blocked := a.pressureBlocked[key]
+	return blocked && svc.preemptor == ""
 }
 
 // isPressureBlocked reports whether the given namespacedName is currently

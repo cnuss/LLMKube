@@ -1314,6 +1314,7 @@ The Metal Agent exposes an HTTP server on `127.0.0.1:9090` (configurable via `--
 | `llmkube_metal_agent_process_rss_bytes` | Gauge | Resident set size per managed process. Labels: `name` only (no `namespace`, so same-named InferenceServices in different namespaces share a series) |
 | `llmkube_metal_agent_memory_pressure_level` | Gauge | Memory pressure level: 0 Normal, 1 Warning, 2 Critical (see `--memory-pressure-warning` and `--memory-pressure-critical`) |
 | `llmkube_metal_agent_evictions_total` | Counter | Processes the memory watchdog evicted under Critical pressure (only with `--eviction-enabled`). Each eviction also emits an `Evicted` Warning event |
+| `llmkube_metal_agent_memory_preemptions_total` | Counter | Engines stopped so a higher-priority start fits the memory budget (only with `--memory-preemption-enabled`). Each one also emits a `PreemptedForMemory` Warning event |
 | `llmkube_metal_agent_engine_record_errors_total` | Counter | Engine record writes that failed and failed the start |
 | `llmkube_metal_agent_engines_adopted_total` | Counter | Engine records evaluated at startup, by outcome. Labels: `result` (`adopted`, `stopped`, `discarded`) |
 | `llmkube_metal_agent_model_store_used_bytes` | Gauge | Bytes of regular files under the model store, refreshed every minute |
@@ -1760,7 +1761,7 @@ On a Metal InferenceService (`kubectl describe inferenceservice <name>`):
   `ModelDigestMismatch`, `ModelDownloadTooLarge`, `ModelDownloadNoSpace`, `SourceSecretNotAllowed`,
   `RuntimeNotAvailable`, `RuntimeCannotServeSource`, `DeviceInUse`, `ProbeOverrideRejected`,
   `MetalRuntimeNeedsImage`, `ImagePlatformNotAvailable`, `ExecutorNotSupportedByRuntime`,
-  `SourceSecretUnlabeled`, `StartFailed`,
+  `SourceSecretUnlabeled`, `StartFailed`, `PreemptedForMemory`,
   `EngineExited`
   (Warning).
 

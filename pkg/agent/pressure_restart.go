@@ -29,13 +29,13 @@ import (
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
 
-// Restarts of services evicted under memory pressure (#2078). A blocked
-// service stays down until pressure has been Normal for restartSettleTime and
-// both the available memory and this host's memory budget have room for it
-// (pickRestartable); its restart then goes through the event loop's restart
-// queue (queueRestart in health_restart.go), which re-checks the service
-// before starting it and is cancelled by a delete, scale-to-zero, eviction or
-// shutdown.
+// Restarts of services evicted under memory pressure (#2078), or preempted by
+// a higher-priority start (preemption.go). A blocked service stays down until
+// pressure has been Normal for restartSettleTime and both the available
+// memory and this host's memory budget have room for it (pickRestartable);
+// its restart then goes through the event loop's restart queue (queueRestart
+// in health_restart.go), which re-checks the service before starting it and
+// is cancelled by a delete, scale-to-zero, eviction or shutdown.
 //
 // Every service that fits is queued on the same Normal sample: the headroom
 // is summed across them, and a queued service keeps its footprint reserved until
@@ -83,6 +83,9 @@ type evictedService struct {
 	// when it was stopped: what its restart's admission will charge against
 	// this host's budget. 0 when admission did not size it.
 	charge uint64
+	// preemptor is the key of the higher-priority service whose start stopped
+	// this one (preemption.go); empty for a watchdog eviction.
+	preemptor string
 }
 
 // restartRoom is the memory a pick of blocked services is measured against.
@@ -214,7 +217,7 @@ func (a *MetalAgent) restartCandidatesLocked(stats MemoryStats, transition bool)
 		return nil
 	}
 
-	committed, _ := a.committedMemoryLocked("", false)
+	committed, _ := a.committedMemoryLocked()
 	room := restartRoom{
 		available:         stats.AvailableMemory,
 		floor:             a.restartFloor(stats.TotalMemory),
@@ -407,21 +410,25 @@ func (a *MetalAgent) noteEvictedRestarted(ctx context.Context, key string) {
 // describe`s a service that "won't start" can see why.
 func (a *MetalAgent) refuseBlockedStart(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, exists bool,
-	level MemoryPressureLevel,
+	level MemoryPressureLevel, svc evictedService,
 ) error {
 	if isvcStopped(isvc) {
 		return a.releaseStoppedEvicted(ctx, isvc, key, exists)
 	}
 	a.logger.Warnw("skipping ensureProcess; eviction-blocked until memory has room",
-		"namespace", isvc.Namespace, "name", isvc.Name, "pressureLevel", level.String())
+		"namespace", isvc.Namespace, "name", isvc.Name, "pressureLevel", level.String(),
+		"preemptor", svc.preemptor)
+	stopped := "previous process was evicted under memory pressure"
+	if svc.preemptor != "" {
+		stopped = "previous process was preempted for memory by " + svc.preemptor
+	}
 	// A ManagedProcess shell with just the IS coordinates: emitInferenceEvent
 	// re-fetches the live IS for the event target.
 	a.emitInferenceEvent(ctx, &ManagedProcess{Namespace: isvc.Namespace, Name: isvc.Name},
 		corev1.EventTypeWarning, EventReasonRespawnBlocked,
-		"Respawn blocked: previous process was evicted under memory pressure and restarts once "+
-			"memory pressure has been Normal for %s and available memory and this host's memory "+
-			"budget have room for it (pressure is %s)",
-		eventDelay(a.restartSettle()), level.String(),
+		"Respawn blocked: %s and restarts once memory pressure has been Normal for %s and "+
+			"available memory and this host's memory budget have room for it (pressure is %s)",
+		stopped, eventDelay(a.restartSettle()), level.String(),
 	)
 	return nil
 }

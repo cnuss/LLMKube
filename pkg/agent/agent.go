@@ -172,6 +172,13 @@ type MetalAgentConfig struct {
 	// is a sharp tool: operators must opt in. Wire from --eviction-enabled.
 	EvictionEnabled bool
 
+	// MemoryPreemptionEnabled lets memory admission stop lower-priority
+	// engines on this agent when a start does not fit next to them
+	// (preemption.go). Off by default for the reason EvictionEnabled is: it
+	// stops running engines. It needs WatchdogConfig, whose Normal samples
+	// restart a preempted engine. Wire from --memory-preemption-enabled.
+	MemoryPreemptionEnabled bool
+
 	// MaxWatchFailures is how many consecutive failed InferenceService lists
 	// make the agent count the Kubernetes API as unreachable: it logs that
 	// once, sets llmkube_metal_agent_api_unreachable, calls
@@ -438,7 +445,7 @@ type MetalAgent struct {
 	// has stayed Normal for restartSettleTime.
 	pressureNormalSince time.Time
 	// restartSettleTime is how long pressure must stay Normal before an
-	// evicted service restarts (defaultEvictedRestartSettle).
+	// evicted or preempted service restarts (defaultEvictedRestartSettle).
 	restartSettleTime time.Duration
 	// pressureRestarting holds evicted services whose restart is queued
 	// (queueRestart), until their engine is running or the restart is
@@ -1640,7 +1647,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	a.mu.Lock()
 	existing, exists := a.processes[key]
 	a.holdQueuedEvictedLocked(key)
-	_, blocked := a.pressureBlocked[key]
+	blockedService, blocked := a.pressureBlocked[key]
 	pressureLevel := a.lastPressureLevel
 	a.mu.Unlock()
 
@@ -1650,7 +1657,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	// at Normal too, until the available memory has room for the service:
 	// handleMemoryPressure then lifts it and queues the restart.
 	if blocked {
-		return a.refuseBlockedStart(ctx, isvc, key, exists, pressureLevel)
+		return a.refuseBlockedStart(ctx, isvc, key, exists, pressureLevel, blockedService)
 	}
 
 	// Honor spec.replicas=0 or spec.suspend by stopping a running process and
@@ -2775,14 +2782,26 @@ func (a *MetalAgent) checkMemoryAdmission(
 	key := types.NamespacedName{Namespace: isvc.Namespace, Name: isvc.Name}.String()
 	a.mu.Lock()
 	fit := a.fitAdmissionLocked(key, b, estimate)
+	var victims []preemptionVictim
 	if !fit.fits {
-		a.mu.Unlock()
-		return MemoryEstimate{}, contextSize,
-			a.refuseInsufficientMemory(ctx, isvc, fit.message+kvNotCountedNote(estimate, contextSize), fit.logKV...)
+		victims = a.preemptForAdmissionLocked(key, isvc.Spec.Priority, b, estimate)
+		if len(victims) == 0 {
+			a.mu.Unlock()
+			return MemoryEstimate{}, contextSize,
+				a.refuseInsufficientMemory(ctx, isvc, fit.message+kvNotCountedNote(estimate, contextSize), fit.logKV...)
+		}
 	}
 	a.reservedMemory[key] = memoryReservation{bytes: estimate.TotalBytes, hostWide: b.hostWide}
 	a.updateCommittedMetricLocked()
 	a.mu.Unlock()
+
+	if len(victims) > 0 {
+		if err := a.stopPreemptedEngines(ctx, isvc, estimate, victims); err != nil {
+			a.releaseAdmission(key)
+			return MemoryEstimate{}, contextSize,
+				a.refuseInsufficientMemory(ctx, isvc, fit.message+"; "+err.Error(), fit.logKV...)
+		}
+	}
 
 	a.logger.Infow("memory check passed",
 		"estimate", formatMemory(b.budget.EstimateBytes),
@@ -2886,10 +2905,16 @@ func memoryRefusal(estimate, committed, capacity uint64, holders []string) (msg 
 }
 
 // committedMemoryLocked sums the admitted estimates of running processes and
-// of starts holding a reservation, skipping exclude, and returns the keys that
-// hold memory, sorted. inCgroupOnly skips engines that run outside the
+// of starts holding a reservation, host-wide, and returns the keys that hold
+// memory, sorted. Caller holds a.mu.
+func (a *MetalAgent) committedMemoryLocked() (uint64, []string) {
+	return a.committedMemoryWithoutLocked(func(string) bool { return false }, false)
+}
+
+// committedMemoryWithoutLocked is committedMemoryLocked skipping every key
+// excluded reports; inCgroupOnly also skips engines that run outside the
 // agent's cgroup. Caller holds a.mu.
-func (a *MetalAgent) committedMemoryLocked(exclude string, inCgroupOnly bool) (uint64, []string) {
+func (a *MetalAgent) committedMemoryWithoutLocked(excluded func(string) bool, inCgroupOnly bool) (uint64, []string) {
 	perKey := make(map[string]uint64, len(a.processes)+len(a.reservedMemory))
 	for k, p := range a.processes {
 		if inCgroupOnly && runsOutsideAgentCgroup(p.Runtime) {
@@ -2906,7 +2931,7 @@ func (a *MetalAgent) committedMemoryLocked(exclude string, inCgroupOnly bool) (u
 	var sum uint64
 	holders := make([]string, 0, len(perKey))
 	for k, b := range perKey {
-		if k == exclude || b == 0 {
+		if excluded(k) || b == 0 {
 			continue
 		}
 		sum += b
@@ -2918,7 +2943,7 @@ func (a *MetalAgent) committedMemoryLocked(exclude string, inCgroupOnly bool) (u
 
 // updateCommittedMetricLocked publishes the committed total. Caller holds a.mu.
 func (a *MetalAgent) updateCommittedMetricLocked() {
-	committed, _ := a.committedMemoryLocked("", false)
+	committed, _ := a.committedMemoryLocked()
 	memoryCommittedBytes.Set(float64(committed))
 }
 

@@ -48,3 +48,12 @@ func priorityWeight(p string) int32 {
 	}
 	return priorityWeights["normal"]
 }
+
+// priorityName returns the priority enum value p stands for: p itself, or
+// "normal" for an unknown or empty value, as priorityWeight reads it.
+func priorityName(p string) string {
+	if _, ok := priorityWeights[p]; ok {
+		return p
+	}
+	return "normal"
+}

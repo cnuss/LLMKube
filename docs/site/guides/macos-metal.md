@@ -1284,7 +1284,10 @@ Like every refusal, it is re-checked on a backoff of up to a minute,
 so the service starts once memory frees up; a refusal that holds
 produces one Warning Event, not one per re-check. The budget is shared by
 every model on the Mac: a new model must fit in what running models and
-starts in flight have not already taken.
+starts in flight have not already taken. With `--memory-preemption-enabled`
+a start that does not fit stops running models of lower `spec.priority`
+instead, when that makes it fit, and they get `PreemptedForMemory`; see
+[Priority at admission](/docs/guides/memory-pressure#priority-at-admission-preemption).
 
 `InsufficientMemory` has a second meaning. When the agent starts, it adopts
 the engines a previous agent process left running; after it starts it

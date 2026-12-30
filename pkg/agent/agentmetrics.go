@@ -126,6 +126,13 @@ var (
 		},
 	)
 
+	memoryPreemptionsTotal = prometheus.NewCounter(
+		prometheus.CounterOpts{
+			Name: "llmkube_metal_agent_memory_preemptions_total",
+			Help: "Total number of engines stopped so that a higher-priority start fits the memory budget.",
+		},
+	)
+
 	engineRecordErrorsTotal = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Name: "llmkube_metal_agent_engine_record_errors_total",
@@ -277,6 +284,7 @@ var AgentCollectors = []prometheus.Collector{
 	processFootprintBytes,
 	memoryPressureLevelGauge,
 	evictionsTotal,
+	memoryPreemptionsTotal,
 	engineRecordErrorsTotal,
 	engineAdoptionsTotal,
 	evictionsSkippedTotal,
