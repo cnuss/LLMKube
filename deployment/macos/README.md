@@ -531,7 +531,15 @@ When a `Model`'s `spec.sha256` is set, the agent verifies a downloaded source ag
 
 `spec.sha256` is enforced for sources the agent downloads for llama-server (the `llamacpp` runtime): `http`, `https`, `hf` and `s3`. A local-path or `file://` source is loaded in place and is never hashed. The other Metal runtimes (mlx-server, vllm-swift, oMLX, TensorFold and Ollama) do not download through the agent and ignore `spec.sha256`.
 
-The agent remembers a mismatch so it does not re-download the same bad source on every reconcile. Changing the Model's `source` or `sha256` clears that memo automatically, since it is keyed to the exact source and digest it was recorded against; the next reconcile then retries the download. If the spec is unchanged (for example, the same URL now serves a corrected file), recreate the `Model` or the `InferenceService` instead: deleting either one clears the memo, so the next reconcile downloads and verifies it again.
+The agent remembers a mismatch so it does not re-download the same bad source on every reconcile. Changing the Model's `source`, `sha256`, `files` or `fileSha256` clears that memo automatically, since it is keyed to the exact source and digests it was recorded against; the next reconcile then retries the download. If the spec is unchanged (for example, the same URL now serves a corrected file), recreate the `Model` or the `InferenceService` instead: deleting either one clears the memo, so the next reconcile downloads and verifies it again.
+
+### Multi-file Models (`spec.files`)
+
+For llama-server, the agent stages a Model's `spec.files` and `spec.mmproj` from a Hugging Face repository (`hf://owner/repo@revision` or a huggingface.co repo URL), an `http(s)` base URL or an `s3://` prefix, as the controller does in-cluster. Each file is fetched from the repository at the pinned revision into `<model-store>/<model>/<key>/`, keeping its repository path (subdirectories included) or its `spec.fileDestinations` name. `<key>` is the cache key the controller stages the same Model under, so a new revision stages into a new directory. A file with a `spec.fileSha256` digest is verified like a `spec.sha256` download and refused with `ModelDigestMismatch` on a mismatch; a staged file is not downloaded again while it still matches.
+
+The engine is handed the same path the controller hands a runtime in-cluster: `files[0]` for a GGUF set (split shards stage beside it), and the staged directory for a runtime that loads a directory when the Model's `format` is not `gguf`. `spec.mmproj` is passed to llama-server as `--mmproj`, unless `extraArgs` names one. A glob in `spec.files` (it needs a repository listing) or another source scheme refuses the start with `RuntimeCannotServeSource`. The pre-flight memory check sizes the set by summing a `HEAD` of each file, or the staged files once all are on the Mac. `--model-store-cleanup` does not remove staged directories; remove an unused one by hand.
+
+A downloaded file also gets a `<file>.source` stamp naming (by SHA-256) the URL it came from, so a Model whose source moves to another URL with the same file name downloads again instead of serving the old file. A file downloaded by an agent release without stamps is kept and stamped.
 
 ### `--max-download-size` flag (download cap)
 

@@ -63,7 +63,11 @@ func TestEnsureProcess_ModelEditRestartsTheEngine(t *testing.T) {
 			m.Spec.SHA256 = ""
 			m.Spec.FileSHA256 = map[string]inferencev1alpha1.SHA256Digest{"m.gguf": pinnedDigestB}
 		}},
-		{"mmproj", func(m *inferencev1alpha1.Model) { m.Spec.Mmproj = "mmproj-F16.gguf" }},
+		{"mmproj", func(m *inferencev1alpha1.Model) {
+			m.Spec.SHA256 = ""
+			m.Spec.Files = []string{"m.gguf"}
+			m.Spec.Mmproj = "mmproj-F16.gguf"
+		}},
 		{"fileDestinations", func(m *inferencev1alpha1.Model) {
 			m.Spec.FileDestinations = map[string]inferencev1alpha1.CacheDestPath{"m.gguf": "renamed.gguf"}
 		}},

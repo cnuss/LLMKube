@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
+	"github.com/defilantech/llmkube/pkg/fileset"
 	"github.com/defilantech/llmkube/pkg/modelfetch"
 )
 
@@ -341,12 +342,7 @@ func goSingleFilePlan(model *inferencev1alpha1.Model, cacheDir, destPath string,
 // carrying its own URL, or a spec.fileDestinations rename onto an S3 base —
 // hands every file its own s3:// URL, exactly as the shell manifest does.
 func goMultiFilePlan(model *inferencev1alpha1.Model, staging *StagingPlan, base, cacheDir string, useCache, prefetchStager bool, hfEndpoint, caCertConfigMap string) modelfetch.Plan {
-	digests := make(map[string]inferencev1alpha1.SHA256Digest, len(model.Spec.FileSHA256))
-	for entry, digest := range model.Spec.FileSHA256 {
-		// Keyed by destination, as the shell digest map is: a renamed file's
-		// digest rides the destination the plan names (#2654).
-		digests[stagedNameFor(model, entry)] = digest
-	}
+	digests := fileset.DigestsByStagedName(model)
 	plan := modelfetch.Plan{
 		Mode:           modelfetch.ModeStage,
 		UseCache:       useCache,
@@ -382,7 +378,7 @@ func goMultiFilePlan(model *inferencev1alpha1.Model, staging *StagingPlan, base,
 		source := staging.Sources[name]
 		// fetchURL resolves a renamed entry's source path against base, so the
 		// plan names the same URL the shell manifest would.
-		effective := staging.fetchURL(name, base)
+		effective := staging.FetchURL(name, base)
 		// The URL the downloader fetches: an absolute source as-is, a
 		// repo-relative rename joined against base, and "" when the base
 		// serves the file — the single-source path joins it at fetch time,

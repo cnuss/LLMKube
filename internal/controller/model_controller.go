@@ -634,7 +634,7 @@ func (r *ModelReconciler) validateMultiFileStagingSource(ctx context.Context, mo
 		// membership test here (#1978).
 		if len(model.Spec.FileSHA256) > 0 {
 			staged := make(map[string]struct{}, len(plan.Files))
-			for _, f := range plan.entries() {
+			for _, f := range plan.Entries() {
 				staged[f] = struct{}{}
 			}
 			for k := range model.Spec.FileSHA256 {
@@ -1159,7 +1159,7 @@ func (r *ModelReconciler) reconcileRuntimeResolvedSource(ctx context.Context, mo
 		}
 		r.setUnmatchedFilePatterns(model, plan)
 		model.Status.StagedFiles = plan.Files
-		if total, ok := hfTotalSize(repoFiles, plan.originNames()); ok {
+		if total, ok := hfTotalSize(repoFiles, plan.OriginNames()); ok {
 			stagedSize = formatBytes(total)
 		}
 	} else {

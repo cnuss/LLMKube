@@ -1114,6 +1114,7 @@ func buildExecutorConfig(
 		ServedModelName:        servedModelName(isvc, model),
 		SourceSecret:           sourceSecretKeyFor(model.Namespace, model.Spec.SourceSecretRef),
 		SHA256:                 model.Spec.SHA256,
+		ModelFileSet:           modelFileSetFor(model),
 		GPULayers:              base.GPULayers,
 		ContextSize:            base.ContextSize,
 		RopeScalingType:        ropeType,
@@ -2814,6 +2815,9 @@ func (a *MetalAgent) estimateModelMemory(
 	// sized like a local source.
 	filename := filepath.Base(model.Spec.Source)
 	localPath := filepath.Join(a.config.ModelStorePath, model.Name, filename)
+	if staged, size, ok := stagedFileSetSize(a.config.ModelStorePath, model); ok && fileSizeBytes == 0 {
+		fileSizeBytes, headerPath = size, staged.PrimaryPath
+	}
 	if fileSizeBytes == 0 {
 		if size, err := localModelSize(localPath); err == nil {
 			fileSizeBytes = size
@@ -2968,6 +2972,10 @@ func (a *MetalAgent) hailoBlobSource(model *inferencev1alpha1.Model) (string, er
 func (a *MetalAgent) probeRemoteModelSize(
 	ctx context.Context, model *inferencev1alpha1.Model,
 ) (size uint64, probed bool, err error) {
+	if modelFileSetFor(model) != nil {
+		size, err = a.probeFileSetSize(ctx, model)
+		return size, true, err
+	}
 	source := model.Spec.Source
 	if inferencev1alpha1.IsHailoSource(source) {
 		if source, err = a.hailoBlobSource(model); err != nil {

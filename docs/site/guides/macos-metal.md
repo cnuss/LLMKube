@@ -510,6 +510,13 @@ llama.cpp tuning fields) restarts its engine with the new arguments.
 once, without a restart, and so does a change of `replicas` between 1 and
 any higher count.
 
+An edit to the Model fields that pin its weights (`source`, `sha256`,
+`files`, `mmproj`, `fileSha256` and `fileDestinations`) restarts every engine
+serving it, as the same edit rolls the pod in-cluster. Other Model edits
+leave the engine running. An engine adopted from an agent release that did
+not record its Model is kept on the first reconcile after the upgrade and
+restarts on the next such edit.
+
 Upgrading from a release before 0.10.13, which had no adoption, reloads every
 model once. Adopted engines keep the flags, environment and llama.cpp build
 they started with. To apply new agent defaults or a new llama.cpp, stop the

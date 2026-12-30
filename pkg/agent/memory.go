@@ -509,6 +509,12 @@ func s3ObjectSize(ctx context.Context, exec *MetalExecutor, source string, key s
 // same allowlist, resolver and CA trust as the download; a unit test that has
 // not called buildExecutors gets an equivalently wired stand-in.
 func (a *MetalAgent) s3SizeProbe(ctx context.Context, model *inferencev1alpha1.Model) (uint64, error) {
+	return a.s3FileSize(ctx, model, model.Spec.Source)
+}
+
+// s3FileSize sizes the s3:// object fileURL with model's source credentials,
+// as s3SizeProbe sizes the Model's source.
+func (a *MetalAgent) s3FileSize(ctx context.Context, model *inferencev1alpha1.Model, fileURL string) (uint64, error) {
 	exec, _ := a.executors[runtimeLlamaServer].(*MetalExecutor)
 	if exec == nil {
 		exec = NewMetalExecutor(a.config.LlamaServerBin, a.config.ModelStorePath, a.logger,
@@ -516,7 +522,7 @@ func (a *MetalAgent) s3SizeProbe(ctx context.Context, model *inferencev1alpha1.M
 			WithAllowUnlabeledSourceSecrets(a.config.AllowUnlabeledSourceSecrets),
 			WithAllowedDownloadHosts(a.config.AllowedDownloadHosts))
 	}
-	return s3ObjectSize(ctx, exec, model.Spec.Source, sourceSecretKeyFor(model.Namespace, model.Spec.SourceSecretRef))
+	return s3ObjectSize(ctx, exec, fileURL, sourceSecretKeyFor(model.Namespace, model.Spec.SourceSecretRef))
 }
 
 // parseSize parses a human-readable size string (as produced by model_controller's

@@ -37,6 +37,7 @@ import (
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/cachekey"
+	"github.com/defilantech/llmkube/pkg/fileset"
 )
 
 // Model storage wiring. The controller has three paths for making a model
@@ -2929,12 +2930,7 @@ func buildPrefetchVerifyCommand(verifyDigest bool) string {
 // stagingDownloadConfig keeps legacy single-source staging unchanged. A mixed
 // set uses the same cache, resume, and integrity gates with per-file URLs/auth.
 func stagingDownloadConfig(model *inferencev1alpha1.Model, plan *StagingPlan, base, dir, hfEndpoint string, useCache bool) (string, []corev1.EnvVar) {
-	digests := make(map[string]inferencev1alpha1.SHA256Digest, len(model.Spec.FileSHA256))
-	for entry, digest := range model.Spec.FileSHA256 {
-		// Keyed by destination: the shell looks a pinned digest up by the
-		// file's $rel, which a spec.fileDestinations entry renames (#2654).
-		digests[stagedNameFor(model, entry)] = digest
-	}
+	digests := fileset.DigestsByStagedName(model)
 	env := append(multiFileInitEnvVars(base, dir, plan.Files, digests), downloadConcurrencyEnv(model)...)
 	if len(plan.Sources) == 0 {
 		return buildMultiFileInitCommand(useCache, isS3Source(base), isHFAuthSourceForEndpoint(base, hfEndpoint), len(digests) > 0, stagesConcurrently(model), model.Spec.RefreshPolicy), env
@@ -2943,7 +2939,7 @@ func stagingDownloadConfig(model *inferencev1alpha1.Model, plan *StagingPlan, ba
 	for _, name := range plan.Files {
 		// fetchURL resolves a renamed entry's source path against base, so a
 		// destination the repository never spelled still fetches its bytes.
-		source := plan.fetchURL(name, base)
+		source := plan.FetchURL(name, base)
 		auth := "plain"
 		if isS3Source(source) {
 			auth = "s3"
