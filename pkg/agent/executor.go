@@ -18,6 +18,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -496,13 +498,26 @@ func (e *MetalExecutor) ensureModel(
 	if statErr == nil && !local && !info.Mode().IsRegular() {
 		return "", &ModelCacheEntryNotRegularError{Path: localPath, Mode: info.Mode()}
 	}
-	if statErr == nil && info.Size() > 0 {
+	cached := statErr == nil && info.Size() > 0
+	if cached && !local && cachedForOtherSource(localPath, source) {
+		e.logger.Infow("cached model was downloaded from another source; re-downloading",
+			"path", localPath, "source", source)
+		_ = os.Remove(localPath)
+		_ = os.Remove(sha256StampPath(localPath))
+		cached = false
+	}
+	if cached {
 		// A local source is loaded in place, never through the model store's
 		// cache slot, so a file that happens to sit there is not this
 		// source's cache and is never digest-checked. Same for a Model with
 		// no spec.sha256: keep the historical trust-by-presence behavior.
-		if local || expectedSHA256 == "" {
+		if local {
 			e.logger.Debugw("model already downloaded", "path", localPath)
+			return localPath, nil
+		}
+		if expectedSHA256 == "" {
+			e.logger.Debugw("model already downloaded", "path", localPath)
+			e.stampSource(localPath, source)
 			return localPath, nil
 		}
 		verified, err := e.verifyCachedDigest(localPath, expectedSHA256)
@@ -511,6 +526,7 @@ func (e *MetalExecutor) ensureModel(
 		}
 		if verified {
 			e.logger.Debugw("model already downloaded", "path", localPath)
+			e.stampSource(localPath, source)
 			return localPath, nil
 		}
 		e.logger.Warnw("cached model failed SHA256 verification; re-downloading",
@@ -534,6 +550,7 @@ func (e *MetalExecutor) ensureModel(
 	if err := e.fetchModel(ctx, source, localPath, secretRef, expectedSHA256); err != nil {
 		return "", fmt.Errorf("failed to download model: %w", err)
 	}
+	e.stampSource(localPath, source)
 
 	e.logger.Infow("model downloaded", "path", localPath)
 	return localPath, nil
@@ -570,6 +587,43 @@ func checkModelCacheSlot(localPath string) error {
 		return nil
 	}
 	return &ModelCacheEntryNotRegularError{Path: localPath, Mode: info.Mode()}
+}
+
+// sourceStampPath names the sidecar that records which source the cache slot
+// filePath was downloaded from: <file>.source, holding the SHA-256 of the
+// source string, so a source carrying credentials is not written to disk.
+func sourceStampPath(filePath string) string {
+	return filePath + ".source"
+}
+
+// sourceStampValue is the content of a source stamp for source.
+func sourceStampValue(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:])
+}
+
+// cachedForOtherSource reports whether the cache slot filePath has a source
+// stamp naming a source other than source. A slot with no stamp, written
+// before stamps existed, is trusted as before.
+func cachedForOtherSource(filePath, source string) bool {
+	b, err := os.ReadFile(sourceStampPath(filePath))
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(b)) != sourceStampValue(source)
+}
+
+// stampSource records source as the one the cache slot filePath holds. A
+// symlink planted at the stamp path is refused rather than replaced.
+func (e *MetalExecutor) stampSource(filePath, source string) {
+	stampPath := sourceStampPath(filePath)
+	if fi, err := os.Lstat(stampPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		e.logger.Warnw("refusing to write the model source stamp: it is a symlink", "path", stampPath)
+		return
+	}
+	if err := os.WriteFile(stampPath, []byte(sourceStampValue(source)+"\n"), 0o600); err != nil {
+		e.logger.Warnw("failed to write the model source stamp", "path", stampPath, "error", err)
+	}
 }
 
 // modelCacheSlot is where the llama-server executor caches a downloaded
