@@ -44,6 +44,15 @@ var (
 		[]string{"name", "namespace"},
 	)
 
+	engineMemoryLimitRestartsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "llmkube_metal_agent_engine_memory_limit_restarts_total",
+			Help: "Engines stopped for restart because their memory footprint stayed above " +
+				"their engine memory limit for --engine-memory-limit-window.",
+		},
+		[]string{"name", "namespace"},
+	)
+
 	processRestarts = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "llmkube_metal_agent_process_restarts_total",
@@ -268,6 +277,7 @@ var AgentCollectors = []prometheus.Collector{
 	managedProcesses,
 	processHealthy,
 	processRestarts,
+	engineMemoryLimitRestartsTotal,
 	healthCheckDuration,
 	memoryBudgetBytes,
 	memoryCommittedBytes,

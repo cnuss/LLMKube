@@ -60,6 +60,8 @@ var metalAgentFlags = map[string]agentFlagKind{
 	"download-free-space-headroom":       agentFlagString,
 	"enable-experimental-vz":             agentFlagBool,
 	"engine-env-passthrough":             agentFlagString,
+	"engine-memory-limit-factor":         agentFlagFloat,
+	"engine-memory-limit-window":         agentFlagDuration,
 	"eviction-enabled":                   agentFlagBool,
 	"hailo-library-url":                  agentFlagString,
 	"hailo-manifests-dir":                agentFlagString,

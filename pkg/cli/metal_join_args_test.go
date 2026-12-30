@@ -375,6 +375,7 @@ func TestMetalJoinRefusesBadAgentFlags(t *testing.T) {
 		{"unknown flag", []string{"--agent-arg", "no-such-flag=1"}, "has no --no-such-flag flag"},
 		{"bad number", []string{"--agent-arg", "port=nine"}, `cannot read "nine"`},
 		{"bad duration", []string{"--agent-arg", "memory-watchdog-interval=10"}, "cannot read"},
+		{"bad float", []string{"--agent-arg", "engine-memory-limit-factor=1.5x"}, `cannot read "1.5x"`},
 		{"missing value", []string{"--agent-arg", "port"}, "needs a value: port=<value>"},
 		{"no name", []string{"--agent-arg", "=9091"}, "want <flag>=<value>"},
 		{"given twice", []string{"--agent-arg", "port=9091", "--agent-arg", "port=9092"}, "more than once"},

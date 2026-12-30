@@ -719,6 +719,49 @@ func TestResolveDownloadLimits(t *testing.T) {
 
 // TestValidateModelStoreCleanup: a mistyped --model-store-cleanup or a
 // negative grace period is refused, naming the flag.
+func TestEngineMemoryLimitConfig(t *testing.T) {
+	limit, err := engineMemoryLimitConfig(&AgentConfig{EngineMemoryLimitFactor: 1.5, EngineMemoryLimitWindow: time.Minute})
+	if err != nil || limit == nil || limit.Factor != 1.5 || limit.Window != time.Minute {
+		t.Errorf("limit = %+v, %v; want factor 1.5, window 1m", limit, err)
+	}
+	if limit, err := engineMemoryLimitConfig(&AgentConfig{EngineMemoryLimitFactor: 0.5}); err != nil || limit != nil {
+		t.Errorf("window 0: limit = %+v, %v; want none, with the factor unchecked", limit, err)
+	}
+	for flagName, cfg := range map[string]*AgentConfig{
+		"--engine-memory-limit-window": {EngineMemoryLimitFactor: 1.5, EngineMemoryLimitWindow: -time.Minute},
+		"--engine-memory-limit-factor": {EngineMemoryLimitFactor: 0.9, EngineMemoryLimitWindow: time.Minute},
+	} {
+		if _, err := engineMemoryLimitConfig(cfg); err == nil || !strings.Contains(err.Error(), flagName) {
+			t.Errorf("error for a bad %s = %v, want it to name the flag", flagName, err)
+		}
+	}
+}
+
+func TestConfigureMemoryWatchdog_EngineMemoryLimitNeedsTheWatchdog(t *testing.T) {
+	flags := AgentConfig{
+		WatchdogInterval:        10 * time.Second,
+		EngineMemoryLimitFactor: 1.5, EngineMemoryLimitWindow: 2 * time.Minute,
+	}
+	var withWatchdog agent.MetalAgentConfig
+	if err := configureMemoryWatchdog(&flags, &withWatchdog, zap.NewNop().Sugar()); err != nil {
+		t.Fatal(err)
+	}
+	if withWatchdog.WatchdogConfig == nil || withWatchdog.EngineMemoryLimit == nil {
+		t.Errorf("watchdog %+v, engine memory limit %+v; want both", withWatchdog.WatchdogConfig,
+			withWatchdog.EngineMemoryLimit)
+	}
+
+	flags.WatchdogInterval = 0
+	var withoutWatchdog agent.MetalAgentConfig
+	if err := configureMemoryWatchdog(&flags, &withoutWatchdog, zap.NewNop().Sugar()); err != nil {
+		t.Fatal(err)
+	}
+	if withoutWatchdog.WatchdogConfig != nil || withoutWatchdog.EngineMemoryLimit != nil {
+		t.Errorf("watchdog %+v, engine memory limit %+v; want neither without the watchdog",
+			withoutWatchdog.WatchdogConfig, withoutWatchdog.EngineMemoryLimit)
+	}
+}
+
 func TestValidateModelStoreCleanup(t *testing.T) {
 	for _, mode := range []string{"off", "dry-run", "delete"} {
 		if err := validateModelStoreCleanup(&AgentConfig{ModelStoreCleanup: mode}); err != nil {

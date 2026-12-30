@@ -1427,6 +1427,27 @@ spec:
                     and a valid Secret key (letters, digits, '-', '_' and '.')
                   rule: '!has(self.apiKeySecretRef) || (has(self.apiKeySecretRef.name)
                     && size(self.apiKeySecretRef.name) > 0 && self.apiKeySecretRef.key.matches(''^[-._a-zA-Z0-9]+$''))'
+              engineMemoryLimit:
+                description: |-
+                  EngineMemoryLimit overrides the metal-agent's engine memory limit for
+                  this service: the agent restarts an engine whose measured memory
+                  footprint stays above its limit for --engine-memory-limit-window. Unset
+                  applies the agent's --engine-memory-limit-factor.
+
+                  Has no effect when the agent's window is 0 or its memory watchdog is
+                  off, or for the shared oMLX and Ollama daemons.
+                properties:
+                  disabled:
+                    description: Disabled exempts the service's engine from the limit.
+                    type: boolean
+                  factor:
+                    description: |-
+                      Factor replaces the agent's --engine-memory-limit-factor: the limit is
+                      Factor times the memory the engine was admitted with, and at least that
+                      charge plus 512 MiB.
+                    minimum: 1
+                    type: number
+                type: object
               env:
                 description: |-
                   Env adds environment variables to the inference container.

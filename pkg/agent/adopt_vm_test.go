@@ -149,7 +149,10 @@ func TestWatchdog_UnmeasuredVMIsUnattributed(t *testing.T) {
 	}
 	var stats MemoryStats
 	w := NewMemoryWatchdog(provider, func() []processMemInfo {
-		return []processMemInfo{{Name: "gone-vm", PID: 10, VM: true}, {Name: "native", PID: 30}}
+		return []processMemInfo{
+			{Key: "default/gone-vm", Name: "gone-vm", PID: 10, VM: true},
+			{Key: "default/native", Name: "native", PID: 30},
+		}
 	}, func(_ MemoryPressureLevel, s MemoryStats) { stats = s }, defaultTestConfig(), testLogger())
 	w.sample()
 	if !slices.Equal(stats.UnattributedVMs, []string{"gone-vm"}) {

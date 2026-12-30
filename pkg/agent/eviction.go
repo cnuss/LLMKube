@@ -18,6 +18,8 @@ package agent
 
 import (
 	"sort"
+
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // Skip reasons returned alongside a nil eviction target. Surfaced to the
@@ -136,15 +138,14 @@ func pickEvictionTarget(processes map[string]*ManagedProcess, footprints map[str
 }
 
 // managedProcessFootprintKey returns the key used to look up a process's
-// footprint in the MemoryStats.ProcessFootprint map: the process's InferenceService name, which is
-// what the watchdog keys it by (processMemInfoSnapshot hands it each
-// process's Name). Two services with the same name in different namespaces
-// share one entry there. If the watchdog changes its key, change it here.
+// footprint in the MemoryStats.ProcessFootprint map: its key in
+// MetalAgent.processes, namespace/name, which processMemInfoSnapshot hands
+// the watchdog. If the watchdog changes its key, change it here.
 func managedProcessFootprintKey(p *ManagedProcess) string {
 	if p == nil {
 		return ""
 	}
-	return p.Name
+	return types.NamespacedName{Namespace: p.Namespace, Name: p.Name}.String()
 }
 
 // shouldEvict returns true when the watchdog's pressure level warrants

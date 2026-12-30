@@ -37,7 +37,7 @@ type MemoryStats struct {
 	AvailableMemory uint64
 	WiredMemory     uint64
 	// ProcessFootprint is each managed process's MemoryProvider.ProcessFootprint,
-	// keyed by process name.
+	// keyed by its key in MetalAgent.processes (namespace/name).
 	ProcessFootprint map[string]uint64
 	TotalFootprint   uint64
 	// UnattributedVMs names VM engines whose guest memory could not be
@@ -71,6 +71,9 @@ type MemoryWatchdog struct {
 	// sets it while evicted services wait for headroom to restart. Nil
 	// means steady Normal samples stay silent.
 	wantNormal func() bool
+	// onEngineFootprints, when set, is called with every sample's
+	// MemoryStats.ProcessFootprint, available memory read or not.
+	onEngineFootprints func(footprints map[string]uint64)
 	// lastLevel is the level last delivered to onPressure, and normalStreak
 	// counts the consecutive Normal samples since the last higher one. Only
 	// the goroutine running sample touches them.
@@ -86,6 +89,8 @@ type MemoryWatchdog struct {
 
 // processMemInfo is the minimal info needed to sample a process's footprint.
 type processMemInfo struct {
+	// Key is the process's key in MetalAgent.processes (namespace/name).
+	Key  string
 	Name string
 	PID  int
 	// VM is set for a spec.executor vz engine, whose guest memory is in
@@ -175,9 +180,12 @@ func (w *MemoryWatchdog) sample() {
 				stats.UnattributedVMs = append(stats.UnattributedVMs, p.Name)
 			}
 		}
-		stats.ProcessFootprint[p.Name] = footprint
+		stats.ProcessFootprint[p.Key] = footprint
 		stats.TotalFootprint += footprint
 		processFootprintBytes.WithLabelValues(p.Name).Set(float64(footprint))
+	}
+	if w.onEngineFootprints != nil {
+		w.onEngineFootprints(stats.ProcessFootprint)
 	}
 
 	// Without available memory the level is unknown: computing it from a

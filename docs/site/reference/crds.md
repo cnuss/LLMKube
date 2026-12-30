@@ -159,6 +159,9 @@ spec defines the desired state of InferenceService
 | `spec.endpoint.path` | string |  | `"/v1/chat/completions"` |  | Path is the HTTP path for the inference endpoint |
 | `spec.endpoint.port` | integer (int32) |  | `8080` | min 1; max 65535 | Port is the service port |
 | `spec.endpoint.type` | string |  | `"ClusterIP"` | one of `"ClusterIP"`, `"NodePort"`, `"LoadBalancer"` | Type is the Kubernetes service type (ClusterIP, NodePort, LoadBalancer) |
+| `spec.engineMemoryLimit` | object |  |  |  | EngineMemoryLimit overrides the metal-agent's engine memory limit for this service: the agent restarts an engine whose measured memory footprint stays above its limit for `--engine-memory-limit-window`. Unset applies the agent's `--engine-memory-limit-factor`. |
+| `spec.engineMemoryLimit.disabled` | boolean |  |  |  | Disabled exempts the service's engine from the limit. |
+| `spec.engineMemoryLimit.factor` | number |  |  | min 1 | Factor replaces the agent's `--engine-memory-limit-factor`: the limit is Factor times the memory the engine was admitted with, and at least that charge plus 512 MiB. |
 | `spec.env` | array of object |  |  |  | Env adds environment variables to the inference container. Useful for HF_TOKEN, custom runtime config, etc. |
 | `spec.env[].name` | string | yes |  |  | Name of the environment variable. May consist of any printable ASCII characters except '='. |
 | `spec.env[].value` | string |  |  |  | Variable references $(VAR_NAME) are expanded using the previously defined environment variables in the container and any service environment variables. If a variable cannot be resolved, the reference in the input string will be unchanged. Double $$ are reduced to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e. "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)". Escaped references will never be expanded, regardless of whether the variable exists or not. Defaults to "". |
