@@ -47,3 +47,10 @@ func TestKernelLogLacksGPUHostVisibleMemory(t *testing.T) {
 		t.Error("a +host_visible feature line or an empty log was reported as lacking the window")
 	}
 }
+
+func TestMemoryLine(t *testing.T) {
+	meminfo := "MemTotal:        3989504 kB\nMemFree:         3000000 kB\nMemAvailable:    3100000 kB\n"
+	if got := MemoryLine(meminfo); got != "MemTotal: 3989504 kB, MemAvailable: 3100000 kB" {
+		t.Errorf("MemoryLine = %q", got)
+	}
+}

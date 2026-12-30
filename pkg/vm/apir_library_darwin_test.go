@@ -74,10 +74,13 @@ func TestAPIRBackendLibraryOnMetal(t *testing.T) {
 	if err := executor.createResource(replyID, page, contextID); err != nil {
 		t.Fatal(err)
 	}
-	const bufferBytes = 1 << 20
+	const bufferBytes = 64 << 20
+	allocated := func() uint64 { return sendUint(executor.device, sel("currentAllocatedSize")) }
+	beforeBlob := allocated()
 	if err := executor.createResource(bufferID, bufferBytes, contextID); err != nil {
 		t.Fatal(err)
 	}
+	afterBlob := allocated()
 	reply, buffer := executor.resource(replyID), executor.resource(bufferID)
 
 	submit := func(commandType, flags uint32, arguments []byte) (uint32, *guestReader) {
@@ -140,6 +143,12 @@ func TestAPIRBackendLibraryOnMetal(t *testing.T) {
 	fromPtr.u64(bufferBytes)
 	fromPtr.u64(bufferBytes)
 	handle, _ := forward(apirDispatchDeviceBufferFromPtr, fromPtr.data).u64()
+	afterFromPtr := allocated()
+	if afterBlob != beforeBlob || afterFromPtr-afterBlob < bufferBytes {
+		t.Errorf("Metal's allocated size grew %d bytes for the blob and %d for buffer_from_ptr; want 0 and "+
+			"the blob's %d: an APIR blob is one Metal buffer, the library's", afterBlob-beforeBlob,
+			afterFromPtr-afterBlob, bufferBytes)
+	}
 	if handle == 0 {
 		t.Fatal("buffer_from_ptr returned no buffer")
 	}

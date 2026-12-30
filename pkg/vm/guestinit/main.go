@@ -82,6 +82,10 @@ func run() int {
 		return 127
 	}
 
+	if meminfo, err := os.ReadFile("/proc/meminfo"); err == nil {
+		fmt.Fprintf(os.Stderr, "llmkube-init: before the engine: %s\n", guestrun.MemoryLine(string(meminfo)))
+	}
+
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGCHLD)
 
