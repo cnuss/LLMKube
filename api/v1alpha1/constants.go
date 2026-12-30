@@ -137,6 +137,14 @@ const (
 	DefaultAgentHeartbeatTimeout = 3 * time.Minute
 )
 
+// InferenceService spec.executor values. The metal-agent runs the engine as
+// a native process for ExecutorNative (the default, and what an unset value
+// means), and in a Linux VM with the Metal GPU attached for ExecutorVZ.
+const (
+	ExecutorNative = "native"
+	ExecutorVZ     = "vz"
+)
+
 // InferenceService spec.runtime values served only by the metal-agent
 // (#525). They have no in-cluster backend, so the controller refuses them on
 // a Model whose hardware.accelerator is not "metal". Shared here because the
@@ -369,6 +377,12 @@ const (
 	// command the binary rules refuse.
 	ReasonProbeOverrideRejected string = "ProbeOverrideRejected"
 
+	// ReasonExecutorNotAvailable is set when the service asks for
+	// spec.executor vz and the agent cannot run it in a VM: the agent was
+	// started without --enable-experimental-vz or built without the VM guest,
+	// or the runtime has no VM image yet.
+	ReasonExecutorNotAvailable string = "ExecutorNotAvailable"
+
 	// ReasonStartFailed is set when a start the agent did not refuse failed
 	// anyway: the engine exited while loading, the download failed (a full
 	// disk, say), or the engine did not answer its health check in time. The
@@ -410,6 +424,7 @@ var MetalAgentRefusalReasons = []string{
 	ReasonRuntimeCannotServeSource,
 	ReasonDeviceInUse,
 	ReasonProbeOverrideRejected,
+	ReasonExecutorNotAvailable,
 	ReasonStartFailed,
 }
 

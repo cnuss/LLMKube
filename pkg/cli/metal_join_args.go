@@ -58,6 +58,7 @@ var metalAgentFlags = map[string]agentFlagKind{
 	"apple-power-interval":               agentFlagDuration,
 	"client-port":                        agentFlagInt,
 	"download-free-space-headroom":       agentFlagString,
+	"enable-experimental-vz":             agentFlagBool,
 	"engine-env-passthrough":             agentFlagString,
 	"eviction-enabled":                   agentFlagBool,
 	"hailo-library-url":                  agentFlagString,
