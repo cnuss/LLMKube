@@ -5,7 +5,8 @@
 #   hack/build-llmkube-vm-guest.sh kernel <output file>
 #       The guest kernel: apple/containerization's arm64 config at
 #       containerization_version below, plus gpu.fragment
-#       (CONFIG_DRM_VIRTIO_GPU). It builds in a linux/arm64 Debian container,
+#       (CONFIG_DRM_VIRTIO_GPU) and balloon.fragment (CONFIG_VIRTIO_BALLOON).
+#       It builds in a linux/arm64 Debian container,
 #       natively on Apple silicon or an arm64 Linux runner.
 #   hack/build-llmkube-vm-guest.sh image <OCI layout dir> [<image reference>]
 #       The mtlv llamacpp image (enginecontainer.LlamaCppMtlvImage unless a
@@ -150,7 +151,8 @@ build_kernel() {
         curl ca-certificates xz-utils python3 cpio >/dev/null
       curl -fsSLo /tmp/config-arm64 \
         https://raw.githubusercontent.com/apple/containerization/$containerization_version/kernel/config-arm64
-      WORK=/tmp/kbuild /kernel/build-gpu-kernel.sh /tmp/config-arm64 /tmp/kernel-out gpu /kernel/gpu.fragment
+      WORK=/tmp/kbuild /kernel/build-gpu-kernel.sh /tmp/config-arm64 /tmp/kernel-out gpu /kernel/gpu.fragment \
+        /kernel/balloon.fragment
       cp /tmp/kernel-out/vmlinux-arm64-gpu '/out/$(basename "$output")'
     "
   echo "built $output"

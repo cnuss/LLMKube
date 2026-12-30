@@ -192,6 +192,26 @@ agent reads it:
 
 The watchdog's numbers are the host's cost of the VM; these are the guest's.
 
+### The memory balloon
+
+A VM's guest memory costs the host only as the guest touches it, and a page
+the guest frees is not handed back on its own: a model load that fills the
+guest's page cache would keep that memory on the host for the VM's life.
+Each VM has a virtio memory balloon (`VZVirtioTraditionalMemoryBalloonDevice`;
+the guest kernel has `CONFIG_VIRTIO_BALLOON`). VZ offers no free page
+reporting, so the VM process steers the balloon from the guest's memory
+reports:
+
+- The guest keeps what it uses (MemTotal less MemAvailable) plus a margin:
+  512 MiB or an eighth of the VM's memory, whichever is larger.
+- Memory goes back to the host slowly: at most 256 MiB every 20 seconds,
+  after the guest compacts its memory, and never in the first 20 seconds.
+- Memory comes back to the guest at once: all of it when MemAvailable falls
+  under half the margin, and up to twice the margin over what it uses when
+  it uses more than it kept.
+- The target stays between VZ's `minimumAllowedMemorySize` and the VM's
+  memory. The VM's log names every target it sets.
+
 ## Startup
 
 The first start of an image pulls it into `<state-dir>/vm/images`. The VM

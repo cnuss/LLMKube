@@ -1,0 +1,4 @@
+# Memory balloon: VZVirtioTraditionalMemoryBalloonDevice takes freed guest memory back for the host.
+VIRTIO_BALLOON
+BALLOON_COMPACTION
+COMPACTION

@@ -153,12 +153,13 @@ func Run(opts *Options) (int, error) {
 		memoryMiB-opts.MemoryMiB, opts.MetalGPU)
 
 	go relayListener(listener, machine)
-	control := &hostControl{machine: machine, onMemory: func(memory guestrun.GuestMemory) {
-		record := GuestMemoryRecord{GuestMemory: memory, ReportedAt: time.Now()}
-		if err := WriteGuestMemoryRecord(opts.StateDir, record); err != nil {
-			logf("record the guest's memory: %v", err)
-		}
-	}}
+	memoryReports := &guestMemoryReports{
+		stateDir: opts.StateDir, machine: machine, logf: logf,
+		balloon: newBalloonPolicy(uint64(memoryMiB)<<20, //nolint:gosec // G115: a positive MiB count
+			minimumAllowedMemoryBytes(), time.Now()),
+	}
+	control := &hostControl{machine: machine, onMemory: memoryReports.receive}
+	memoryReports.control = control
 	go control.connect(logf)
 
 	signals := make(chan os.Signal, 2)
@@ -339,6 +340,42 @@ func (c *hostControl) connect(logf func(string, ...any)) {
 		c.status, c.hasExit = status, true
 		c.mu.Unlock()
 		return
+	}
+}
+
+// guestMemoryReports handles the guest's memory reports: it records each
+// for the agent and steers the memory balloon.
+type guestMemoryReports struct {
+	stateDir string
+	machine  *virtualMachine
+	control  *hostControl
+	balloon  *balloonPolicy
+	logf     func(string, ...any)
+}
+
+func (g *guestMemoryReports) receive(memory guestrun.GuestMemory) {
+	now := time.Now()
+	if err := WriteGuestMemoryRecord(g.stateDir, GuestMemoryRecord{GuestMemory: memory, ReportedAt: now}); err != nil {
+		g.logf("record the guest's memory: %v", err)
+	}
+	target, changed, shrink := g.balloon.next(memory, now)
+	if !changed {
+		return
+	}
+	if shrink {
+		g.control.requestCompactMemory()
+	}
+	g.machine.setBalloonTarget(target)
+	g.logf("balloon target %dMiB (guest %dMiB, %dMiB available)", target>>20, memory.TotalBytes>>20,
+		memory.AvailableBytes>>20)
+}
+
+// requestCompactMemory asks the guest init to compact the guest's memory.
+func (c *hostControl) requestCompactMemory() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil {
+		_, _ = io.WriteString(c.conn, guestrun.ControlCompactMemory+"\n")
 	}
 }
 
