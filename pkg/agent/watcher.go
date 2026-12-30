@@ -146,17 +146,33 @@ type InferenceServiceWatcher struct {
 	// delete-and-recreate of the Model does not stop its engine (#2411).
 	// modelSeen maps the key of each served InferenceService to the Model it
 	// was last served with, so a Model re-created with a different spec
-	// restarts the engine. Only the goroutine running Watch touches them.
+	// restarts the engine and a Model whose weights are edited in place
+	// delivers the service again. Only the goroutine running Watch touches
+	// them.
 	modelGone map[string]time.Time
 	modelSeen map[string]modelIdentity
 }
 
 // modelIdentity is what the watcher remembers of a served InferenceService's
-// Model: its UID, which a re-create changes, and a fingerprint of its spec.
+// Model: its UID, which a re-create changes, a fingerprint of its spec, and
+// its modelWeightsDigest.
 type modelIdentity struct {
-	uid  types.UID
-	spec string
+	uid     types.UID
+	spec    string
+	weights string
 }
+
+// modelChange is how the Model of a served InferenceService changed since the
+// previous poll.
+type modelChange int
+
+const (
+	modelUnchanged modelChange = iota
+	// modelRecreated is a new UID with a different spec.
+	modelRecreated
+	// modelWeightsEdited is the same UID with a different modelWeightsDigest.
+	modelWeightsEdited
+)
 
 // watchVerdict is decideWatch's answer for one InferenceService.
 type watchVerdict struct {
@@ -532,7 +548,12 @@ func (w *InferenceServiceWatcher) poll(
 		currentVersion := isvc.ResourceVersion
 		requeued := w.takeRequeue(key)
 
-		if w.modelReplaced(key, d.model) && exists {
+		change := w.recordModel(key, d.model)
+		if change == modelWeightsEdited {
+			// The agent compares the weights digest and restarts the engine.
+			requeued = true
+		}
+		if change == modelRecreated && exists {
 			// The Model was re-created with a different spec: restart the
 			// engine on it, as every re-create did before #2411.
 			w.logger.Infow("referenced model was re-created with a different spec; restarting the engine",
@@ -719,26 +740,35 @@ func (w *InferenceServiceWatcher) noteModelBack(isvc *inferencev1alpha1.Inferenc
 		"missingFor", w.clock().Sub(since).Round(time.Second))
 }
 
-// modelReplaced records model as the one key is served with, and reports
-// whether it replaced a different Model: a new UID (a re-create) with a
-// different spec. An in-place edit keeps the UID and is not a replacement,
-// as before #2411; nor is the first Model seen for key.
-func (w *InferenceServiceWatcher) modelReplaced(key string, model *inferencev1alpha1.Model) bool {
+// recordModel records model as the one key is served with, and reports how it
+// differs from the Model recorded before. A new UID (a re-create) with a
+// different spec is modelRecreated. An in-place edit keeps the UID and is not
+// a re-create, as before #2411; it is modelWeightsEdited when it changes the
+// weights digest. The first Model seen for key is modelUnchanged.
+func (w *InferenceServiceWatcher) recordModel(key string, model *inferencev1alpha1.Model) modelChange {
 	if model == nil {
-		return false
+		return modelUnchanged
 	}
 	spec, err := json.Marshal(model.Spec)
 	if err != nil {
-		return false
+		return modelUnchanged
 	}
 	sum := sha256.Sum256(spec)
-	cur := modelIdentity{uid: model.UID, spec: hex.EncodeToString(sum[:])}
+	cur := modelIdentity{uid: model.UID, spec: hex.EncodeToString(sum[:]), weights: modelWeightsDigest(model)}
 	prev, known := w.modelSeen[key]
 	if w.modelSeen == nil {
 		w.modelSeen = map[string]modelIdentity{}
 	}
 	w.modelSeen[key] = cur
-	return known && prev.uid != cur.uid && prev.spec != cur.spec
+	switch {
+	case !known:
+		return modelUnchanged
+	case prev.uid != cur.uid && prev.spec != cur.spec:
+		return modelRecreated
+	case prev.uid == cur.uid && prev.weights != cur.weights:
+		return modelWeightsEdited
+	}
+	return modelUnchanged
 }
 
 // forgetVanishedModels drops the Model records of every service the latest
