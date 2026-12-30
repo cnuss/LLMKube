@@ -29,6 +29,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
 
 // processLogTailLines is how many trailing lines of a child's log a startup
@@ -407,6 +409,9 @@ func (t *childTracker) afterSpawn(
 	}
 	if cmd.SysProcAttr != nil && cmd.SysProcAttr.Setpgid {
 		sp.PGID = sp.PID
+	}
+	if cfg.VMEngine != nil {
+		sp.Executor = inferencev1alpha1.ExecutorVZ
 	}
 	err := cfg.OnSpawned(sp)
 	if err == nil {

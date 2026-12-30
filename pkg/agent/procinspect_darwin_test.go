@@ -105,3 +105,13 @@ func TestProcessInspector_ExecutablesKeepTheLinkAndItsTarget(t *testing.T) {
 		t.Fatalf("Executables = %q, %v; want both %q and /bin/sleep", got, err, link)
 	}
 }
+
+func TestProcessInspector_ArgumentsReadsArgv(t *testing.T) {
+	argv, err := darwinProcessInspector{}.Arguments(os.Getpid(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := os.Args[:min(len(os.Args), 2)]; !slices.Equal(argv, want) {
+		t.Errorf("Arguments = %q, want this test binary's %q", argv, want)
+	}
+}
