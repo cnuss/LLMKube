@@ -34,18 +34,12 @@ const llamaCppVulkanImage = "ghcr.io/defilantech/llmkube-llama-vulkan@sha256:cba
 const llamaCppROCmImage = "ghcr.io/defilantech/llmkube-llama-rocm@sha256:8da16041a18b4f03f0be4de5e064be97ba8937149091d6693ee09711da362849"
 
 // llamaCppBuild is the upstream llama.cpp build every default llama.cpp image
-// comes from: the CPU default, the NVIDIA image and router mode. One build
-// means a service accepts the same flags whether or not its Model declares a
-// GPU, and an immutable tag means two rollouts of the same service run the
-// same server (#2214). Upstream does not publish images for every build, so
-// a bump picks a build that has both server-<build> and server-cuda-<build>
-// on GHCR. b11854 has both (checked 2026-10-24), and it served chat on a GB10
-// on CPU and CUDA.
-const llamaCppBuild = "b11854"
+// comes from (enginecontainer.LlamaCppBuild).
+const llamaCppBuild = enginecontainer.LlamaCppBuild
 
 // llamaCppCPUImage is the CPU-only default: correct for CPU serving and for
 // Models with no GPU section.
-const llamaCppCPUImage = "ghcr.io/ggml-org/llama.cpp:server-" + llamaCppBuild
+const llamaCppCPUImage = enginecontainer.LlamaCppImage
 
 // llamaCppCUDAImage is the upstream CUDA llama.cpp server image the operator
 // substitutes for the CPU-only default when the Model declares an NVIDIA GPU
