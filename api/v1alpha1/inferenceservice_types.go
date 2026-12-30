@@ -786,6 +786,10 @@ type InferenceServiceSpec struct {
 	// (ghcr.io/ggml-org/llama.cpp:server-<build>), or the matching CUDA build when
 	// the Model declares an NVIDIA GPU.
 	// For generic runtime, this field is required.
+	// On a metal-agent host with spec.executor native, only a runtime that
+	// names a MetalRuntime reads it: the host runs the image's entry for its OS
+	// and architecture as a host process (see MetalRuntimeSpec). The built-in
+	// runtimes ignore it there.
 	// +optional
 	Image string `json:"image,omitempty"`
 

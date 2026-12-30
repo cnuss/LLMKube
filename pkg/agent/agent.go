@@ -48,6 +48,7 @@ import (
 	"github.com/defilantech/llmkube/internal/safehttp"
 	"github.com/defilantech/llmkube/pkg/agent/ingress"
 	"github.com/defilantech/llmkube/pkg/agent/policy"
+	"github.com/defilantech/llmkube/pkg/ociimage"
 	"github.com/defilantech/llmkube/pkg/vm"
 )
 
@@ -370,6 +371,9 @@ type MetalAgent struct {
 	metalRuntimeExecutor metalRuntimeProcessExecutor
 	// metalRuntimes holds the MetalRuntimes of the agent's namespace.
 	metalRuntimes metalRuntimeStore
+	// engineImages unpacks the images MetalRuntime services run as their
+	// engines; nil when the agent's state directory is not resolved.
+	engineImages *ociimage.Store
 	// binaryRules resolves and checks the programs MetalRuntimes run.
 	binaryRules binaryRules
 	// metalRuntimeListWarnedAt is when a failing MetalRuntime list last
@@ -564,6 +568,10 @@ type ManagedProcess struct {
 	// changed, require respawning the underlying process. Used by ensureProcess
 	// to detect spec drift on UPDATED events and respawn instead of no-oping.
 	SpecHash string
+
+	// EngineImageDigest is the manifest digest of the image whose entrypoint
+	// the engine runs; empty for an engine that runs no image.
+	EngineImageDigest string
 
 	// Priority is the InferenceService.Spec.Priority enum value
 	// (critical/high/normal/low/batch) captured at spawn time. Used by the
@@ -940,6 +948,8 @@ func (a *MetalAgent) buildMetalRuntimeExecutor() {
 		a.logger.With("subsystem", "executor"),
 	)
 	metalRuntimeExec.SetEngineEnvPassthrough(a.config.EngineEnvPassthrough)
+	a.engineImages = a.newEngineImageStore()
+	metalRuntimeExec.engineImages = a.engineImages
 	a.metalRuntimeExecutor = metalRuntimeExec
 }
 
@@ -1634,7 +1644,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 		return nil
 	}
 
-	if exists && a.runsDesiredSpec(existing.SpecHash, isvc) {
+	if exists && a.runsDesiredSpec(existing.SpecHash, isvc) && a.sameEngineImage(ctx, isvc, key, existing) {
 		a.refreshEvictionPolicy(key, isvc)
 		// An unhealthy process is left to the health monitor, which stops
 		// it and restarts it after healthFailureThreshold consecutive
@@ -1788,6 +1798,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	cfg.AdmittedMemoryBytes = admittedEstimate.TotalBytes
 	cfg.MetalRuntime = metalRuntime
 	cfg.MetalRuntimeProbes = metalRuntimeProbes
+	cfg.EngineImage = metalRuntimeEngineImage(isvc, metalRuntime)
 	cfg.ServedModelName = metalRuntimeServedModelName(metalRuntime, model, cfg.ServedModelName)
 	cfg.VMEngine = vmEngine
 	ns, name := isvc.Namespace, isvc.Name

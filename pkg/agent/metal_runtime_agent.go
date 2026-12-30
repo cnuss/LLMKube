@@ -212,8 +212,9 @@ func (a *MetalAgent) probeOverridesRefusal(isvc *inferencev1alpha1.InferenceServ
 // metalRuntimeForStart resolves the MetalRuntime of a MetalRuntime service
 // about to start, with the probes it starts under, or refuses the start:
 // RuntimeNotAvailable when the MetalRuntime cannot run here or needs a
-// spec.contextSize the service does not set, and ProbeOverrideRejected for a
-// spec.probeOverrides it cannot run. A running engine whose MetalRuntime is
+// spec.contextSize the service does not set, ProbeOverrideRejected for a
+// spec.probeOverrides it cannot run, and refuseEngineImage's reasons for its
+// image. A running engine whose MetalRuntime is
 // gone is stopped first.
 func (a *MetalAgent) metalRuntimeForStart(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, running bool,
@@ -236,6 +237,9 @@ func (a *MetalAgent) metalRuntimeForStart(
 	}
 	if msg := a.probeOverridesRefusal(isvc); msg != "" {
 		return nil, nil, a.refuseStart(ctx, isvc, EventReasonProbeOverrideRejected, msg)
+	}
+	if err := a.refuseEngineImage(ctx, isvc, rt); err != nil {
+		return nil, nil, err
 	}
 	probes := effectiveMetalRuntimeProbes(*rt, isvc)
 	return rt, &probes, nil

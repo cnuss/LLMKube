@@ -28,6 +28,7 @@ import (
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/agent/policy"
+	"github.com/defilantech/llmkube/pkg/ociimage"
 )
 
 // Event reasons for starts the agent refuses before (or instead of) serving.
@@ -39,19 +40,21 @@ import (
 // the controller did not recognize: it cleared the status every poll and the
 // agent refused again every poll, in a loop.
 const (
-	EventReasonEndpointNameConflict     = inferencev1alpha1.ReasonEndpointNameConflict
-	EventReasonModelSourceNotAllowed    = inferencev1alpha1.ReasonModelSourceNotAllowed
-	EventReasonExtraArgsRejected        = inferencev1alpha1.ReasonExtraArgsRejected
-	EventReasonServiceNameTooLong       = inferencev1alpha1.ReasonServiceNameTooLong
-	EventReasonModelDigestMismatch      = inferencev1alpha1.ReasonModelDigestMismatch
-	EventReasonModelDownloadTooLarge    = inferencev1alpha1.ReasonModelDownloadTooLarge
-	EventReasonModelDownloadNoSpace     = inferencev1alpha1.ReasonModelDownloadNoSpace
-	EventReasonSourceSecretNotAllowed   = inferencev1alpha1.ReasonSourceSecretNotAllowed
-	EventReasonRuntimeNotAvailable      = inferencev1alpha1.ReasonRuntimeNotAvailable
-	EventReasonRuntimeCannotServeSource = inferencev1alpha1.ReasonRuntimeCannotServeSource
-	EventReasonDeviceInUse              = inferencev1alpha1.ReasonDeviceInUse
-	EventReasonProbeOverrideRejected    = inferencev1alpha1.ReasonProbeOverrideRejected
-	EventReasonExecutorNotAvailable     = inferencev1alpha1.ReasonExecutorNotAvailable
+	EventReasonEndpointNameConflict      = inferencev1alpha1.ReasonEndpointNameConflict
+	EventReasonModelSourceNotAllowed     = inferencev1alpha1.ReasonModelSourceNotAllowed
+	EventReasonExtraArgsRejected         = inferencev1alpha1.ReasonExtraArgsRejected
+	EventReasonServiceNameTooLong        = inferencev1alpha1.ReasonServiceNameTooLong
+	EventReasonModelDigestMismatch       = inferencev1alpha1.ReasonModelDigestMismatch
+	EventReasonModelDownloadTooLarge     = inferencev1alpha1.ReasonModelDownloadTooLarge
+	EventReasonModelDownloadNoSpace      = inferencev1alpha1.ReasonModelDownloadNoSpace
+	EventReasonSourceSecretNotAllowed    = inferencev1alpha1.ReasonSourceSecretNotAllowed
+	EventReasonRuntimeNotAvailable       = inferencev1alpha1.ReasonRuntimeNotAvailable
+	EventReasonRuntimeCannotServeSource  = inferencev1alpha1.ReasonRuntimeCannotServeSource
+	EventReasonDeviceInUse               = inferencev1alpha1.ReasonDeviceInUse
+	EventReasonProbeOverrideRejected     = inferencev1alpha1.ReasonProbeOverrideRejected
+	EventReasonExecutorNotAvailable      = inferencev1alpha1.ReasonExecutorNotAvailable
+	EventReasonMetalRuntimeNeedsImage    = inferencev1alpha1.ReasonMetalRuntimeNeedsImage
+	EventReasonImagePlatformNotAvailable = inferencev1alpha1.ReasonImagePlatformNotAvailable
 )
 
 // runtimeNotAvailableMessage is the refusal message for an InferenceService
@@ -149,6 +152,10 @@ func (a *MetalAgent) handleStartProcessError(
 	var slotErr *ModelCacheEntryNotRegularError
 	if errors.As(startErr, &slotErr) {
 		return a.refuseStart(ctx, isvc, EventReasonModelSourceNotAllowed, slotErr.Error())
+	}
+	var platformErr *ociimage.PlatformNotAvailableError
+	if errors.As(startErr, &platformErr) {
+		return a.refuseStart(ctx, isvc, EventReasonImagePlatformNotAvailable, platformErr.Error())
 	}
 	var secretErr *SourceSecretNotAllowedError
 	if errors.As(startErr, &secretErr) {

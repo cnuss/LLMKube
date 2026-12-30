@@ -365,8 +365,10 @@ tensorfold` on a Model whose accelerator is not `metal` runs as a pod (see
   `--runtime` selects another engine, and refuses a service that selects
   llama.cpp with `RuntimeNotAvailable`.
 - **MetalRuntimes** (`spec.runtime` naming a MetalRuntime): any engine a
-  MetalRuntime describes, a binary or a daemon, as on a Mac (see
-  [Run another engine](/docs/guides/macos-metal#run-another-engine-metalruntime)).
+  MetalRuntime describes, a binary, a daemon or the entrypoint of the
+  service's `spec.image` for `linux/<arch>`, as on a Mac (see
+  [Run another engine](/docs/guides/macos-metal#run-another-engine-metalruntime)
+  and [Image engines](/docs/guides/macos-metal#image-engines)).
   The `metalruntime` e2e suite runs both shapes on Linux.
 
 ### MetalRuntime programs and routes

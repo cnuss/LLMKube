@@ -168,7 +168,7 @@ func TestValidateMetalRuntimeSpec_Errors(t *testing.T) {
 			s := daemon()
 			s.Binary = "fake-engine"
 			return s
-		}(), "exactly one of spec.binary and spec.daemon"},
+		}(), "at most one of spec.binary and spec.daemon"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := newResolvedMetalRuntime("x", tc.spec); err == nil || !strings.Contains(err.Error(), tc.want) {

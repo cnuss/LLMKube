@@ -31,6 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/defilantech/llmkube/pkg/agent/ingress"
+	"github.com/defilantech/llmkube/pkg/ociimage"
 )
 
 // modelDownloader fetches a downloaded Model source into the model store and
@@ -87,6 +88,9 @@ type MetalRuntimeExecutor struct {
 	downloader     modelDownloader
 	programs       binaryRules
 	logger         *zap.SugaredLogger
+	// engineImages unpacks the images MetalRuntime services run; nil when
+	// the agent's state directory is not resolved.
+	engineImages *ociimage.Store
 
 	// allocatePort picks each engine's port; a seam so tests can point the
 	// probes at a fake server.
@@ -173,33 +177,31 @@ func (e *MetalRuntimeExecutor) StartProcess(ctx context.Context, config Executor
 	if rt.isDaemon() {
 		return e.loadIntoDaemon(config, rt, engine, postStart, target)
 	}
-	return e.startBinary(config, rt, engine, postStart, target)
+	return e.startBinary(ctx, config, rt, engine, postStart, target)
 }
 
 // startBinary spawns the engine process, then runs lifecycle.postStart next to
 // the startup probe, as the kubelet runs it next to a container's probes. A
 // failed postStart or probe stops the engine.
-func (e *MetalRuntimeExecutor) startBinary(config ExecutorConfig, rt *resolvedMetalRuntime,
+func (e *MetalRuntimeExecutor) startBinary(ctx context.Context, config ExecutorConfig, rt *resolvedMetalRuntime,
 	engine *metalRuntimeEngine, postStart *corev1.LifecycleHandler, target metalRuntimeProbeTarget,
 ) (*ManagedProcess, error) {
-	args, err := renderTemplate(rt.Spec.Args, target.Values)
+	command, err := e.engineCommand(ctx, config, rt, target.Values)
 	if err != nil {
 		return nil, err
 	}
-	program := rt.ProgramPaths[rt.Spec.Binary]
-	if program == "" {
-		return nil, fmt.Errorf("MetalRuntime %q: binary %q was not resolved", rt.Name, rt.Spec.Binary)
-	}
+	program, args := command.Program, command.Args
 	port := target.Port
 	e.logger.Infow("starting MetalRuntime engine",
-		"metalRuntime", rt.Name, "program", program, "args", args, "modelPath", target.Values.ModelPath, "port", port)
+		"metalRuntime", rt.Name, "program", program, "args", args, "image", config.EngineImage,
+		"imageDigest", command.ImageDigest, "modelPath", target.Values.ModelPath, "port", port)
 
 	cmd := exec.Command(program, args...)
 	// Its own process group, so launchd's termination of the agent's group does
 	// not reach the engine and a restarted agent can adopt it (#2079).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Dir = e.modelStorePath // relative paths in engine flags resolve inside the model store
-	cmd.Env = target.Env
+	cmd.Dir = command.Dir // relative paths in engine flags resolve inside the model store, or the image's WorkingDir
+	cmd.Env = e.childEnv(append(command.ImageEnv, engine.Env...)...)
 
 	logPath := e.processLogPath(rt.Name, config.Namespace, config.Name)
 	logFile, err := openEngineLog("MetalRuntime "+rt.Name, logPath)
@@ -222,16 +224,17 @@ func (e *MetalRuntimeExecutor) startBinary(config ExecutorConfig, rt *resolvedMe
 	}
 
 	process := &ManagedProcess{
-		Name:         config.Name,
-		Namespace:    config.Namespace,
-		PID:          cmd.Process.Pid,
-		Port:         port,
-		ModelPath:    target.Values.ModelPath,
-		ModelID:      target.Values.ServedModel,
-		MetalRuntime: engine,
-		StartedAt:    time.Now(),
-		exit:         exit,
-		logPath:      logPath,
+		Name:              config.Name,
+		Namespace:         config.Namespace,
+		PID:               cmd.Process.Pid,
+		Port:              port,
+		ModelPath:         target.Values.ModelPath,
+		ModelID:           target.Values.ServedModel,
+		MetalRuntime:      engine,
+		StartedAt:         time.Now(),
+		exit:              exit,
+		logPath:           logPath,
+		EngineImageDigest: command.ImageDigest,
 	}
 
 	if err := startWithPostStart(engine.Probes, postStart, target, exit.done); err != nil {

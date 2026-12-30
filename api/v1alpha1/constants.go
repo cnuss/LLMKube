@@ -383,6 +383,15 @@ const (
 	// or the runtime has no VM image yet.
 	ReasonExecutorNotAvailable string = "ExecutorNotAvailable"
 
+	// ReasonMetalRuntimeNeedsImage is set when the service's MetalRuntime sets
+	// neither binary nor daemon, so its engine is the service's spec.image,
+	// and the service sets no spec.image.
+	ReasonMetalRuntimeNeedsImage string = "MetalRuntimeNeedsImage"
+
+	// ReasonImagePlatformNotAvailable is set when the spec.image a host would
+	// run as a host process has no entry for the host's OS and architecture.
+	ReasonImagePlatformNotAvailable string = "ImagePlatformNotAvailable"
+
 	// ReasonStartFailed is set when a start the agent did not refuse failed
 	// anyway: the engine exited while loading, the download failed (a full
 	// disk, say), or the engine did not answer its health check in time. The
@@ -425,6 +434,8 @@ var MetalAgentRefusalReasons = []string{
 	ReasonDeviceInUse,
 	ReasonProbeOverrideRejected,
 	ReasonExecutorNotAvailable,
+	ReasonMetalRuntimeNeedsImage,
+	ReasonImagePlatformNotAvailable,
 	ReasonStartFailed,
 }
 
