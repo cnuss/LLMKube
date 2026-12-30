@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"reflect"
@@ -33,6 +34,7 @@ import (
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/internal/controller"
 	"github.com/defilantech/llmkube/pkg/enginecontainer"
+	"github.com/defilantech/llmkube/pkg/gguf"
 	"github.com/defilantech/llmkube/pkg/vm"
 )
 
@@ -52,11 +54,165 @@ func TestBuildVMEngineSpec_Defaults(t *testing.T) {
 		spec.CPUs != defaultVMCPUs || spec.MemoryMiB != defaultVMMemoryBytes>>20 || !spec.MetalGPU {
 		t.Errorf("spec = %+v, want the mtlv image, the image entrypoint, no env, default resources, the Metal GPU", spec)
 	}
-	args, _ := spec.Args("/models/m.gguf", "")
+	args, _ := spec.Args("/models/m.gguf", "", attentionShape{})
 	want := []string{"--model", "/models/m.gguf", "--host", enginecontainer.VMGuestSocketPath,
-		"--alias", refusalModelName, "--n-gpu-layers", "99", "--metrics", "--load-mode", vmLoadMode}
+		"--alias", refusalModelName, "--n-gpu-layers", "99", "--metrics", "--load-mode", vmLoadMode,
+		"--cache-ram", "0"}
 	if !slices.Equal(args, want) {
-		t.Errorf("args = %v, want %v", args, want)
+		t.Errorf("args = %v, want %v (no prompt cache for a model whose header gave no shape)", args, want)
+	}
+}
+
+// vmHybridShape is a 32-block hybrid model whose 800 MiB of token embeddings
+// stay in the guest and whose context checkpoints take 50 MiB each.
+var vmHybridShape = attentionShape{
+	LayerCount: 32, EmbeddingSize: 4096,
+	TokenEmbeddingBytes: 800 << 20, RecurrentStatePerSeq: 50 << 20,
+}
+
+// vmPromptMemoryArgs renders the args of isvc with a 3 GiB guest for shape,
+// and returns its --cache-ram and --ctx-checkpoints values, "" for a flag it
+// lacks, failing on a flag it carries twice.
+func vmPromptMemoryArgs(t *testing.T, isvc *inferencev1alpha1.InferenceService,
+	shape attentionShape) (cacheRAM, ctxCheckpoints string) {
+	t.Helper()
+	isvc.Spec.Resources = &inferencev1alpha1.InferenceResourceRequirements{Memory: "3Gi"}
+	spec, err := buildVMEngineSpec(isvc, refusalModel())
+	if err != nil {
+		t.Fatalf("buildVMEngineSpec: %v", err)
+	}
+	args, _ := spec.Args("/models/m.gguf", "", shape)
+	value := func(flag string) string {
+		found := ""
+		for i, arg := range args {
+			if arg != flag {
+				continue
+			}
+			if found != "" {
+				t.Fatalf("args %v carry %s twice", args, flag)
+			}
+			found = args[i+1]
+		}
+		return found
+	}
+	return value("--cache-ram"), value("--ctx-checkpoints")
+}
+
+// TestBuildVMEngineSpec_SizesPromptMemoryToTheGuest: llama-server's 8 GiB
+// prompt cache and 32 checkpoints per slot default would fill a 3 GiB guest.
+// The guest's 3072 MiB less 800 MiB of token embeddings, 512 MiB of engine
+// buffers and 512 MiB reserved leave 1248 MiB: half of it, 624 MiB, holds
+// 3 checkpoints of 50 MiB for each of the 4 default slots (600 MiB), and the
+// cache gets the other 648 MiB.
+func TestBuildVMEngineSpec_SizesPromptMemoryToTheGuest(t *testing.T) {
+	cacheRAM, ctxCheckpoints := vmPromptMemoryArgs(t, vmISVC(), vmHybridShape)
+	if cacheRAM != "648" || ctxCheckpoints != "3" {
+		t.Errorf("--cache-ram %q --ctx-checkpoints %q, want 648 and 3", cacheRAM, ctxCheckpoints)
+	}
+
+	dense := vmHybridShape
+	dense.RecurrentStatePerSeq = 0
+	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, vmISVC(), dense)
+	if cacheRAM != "1248" || ctxCheckpoints != "" {
+		t.Errorf("dense model: --cache-ram %q --ctx-checkpoints %q, want 1248 and no --ctx-checkpoints",
+			cacheRAM, ctxCheckpoints)
+	}
+
+	twoSlots := vmISVC()
+	twoSlots.Spec.ParallelSlots = ptr.To[int32](2)
+	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, twoSlots, vmHybridShape)
+	if cacheRAM != "648" || ctxCheckpoints != "6" {
+		t.Errorf("2 slots: --cache-ram %q --ctx-checkpoints %q, want 648 and 6", cacheRAM, ctxCheckpoints)
+	}
+
+	small := vmISVC()
+	small.Spec.ExtraArgs = []string{"--parallel", "1"}
+	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, small, attentionShape{
+		LayerCount: 32, EmbeddingSize: 4096, TokenEmbeddingBytes: 2 << 30, RecurrentStatePerSeq: 50 << 20})
+	if cacheRAM != "0" || ctxCheckpoints != "0" {
+		t.Errorf("no room: --cache-ram %q --ctx-checkpoints %q, want 0 and 0", cacheRAM, ctxCheckpoints)
+	}
+}
+
+// TestBuildVMEngineSpec_PromptMemoryKeepsTheServicesFlags: a --cache-ram or
+// --ctx-checkpoints the service sets is kept, and the checkpoints it asks
+// for come out of the cache's share.
+func TestBuildVMEngineSpec_PromptMemoryKeepsTheServicesFlags(t *testing.T) {
+	cacheSet := vmISVC()
+	cacheSet.Spec.ExtraArgs = []string{"--cache-ram", "256"}
+	cacheRAM, ctxCheckpoints := vmPromptMemoryArgs(t, cacheSet, vmHybridShape)
+	if cacheRAM != "256" || ctxCheckpoints != "3" {
+		t.Errorf("--cache-ram 256 in extraArgs: --cache-ram %q --ctx-checkpoints %q, want 256 and 3",
+			cacheRAM, ctxCheckpoints)
+	}
+
+	checkpointsSet := vmISVC()
+	checkpointsSet.Spec.ExtraArgs = []string{"-ctxcp=2"}
+	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, checkpointsSet, vmHybridShape)
+	if cacheRAM != "848" || ctxCheckpoints != "" {
+		t.Errorf("-ctxcp=2 in extraArgs: --cache-ram %q --ctx-checkpoints %q, want 1248 less 4 slots of "+
+			"2 x 50 MiB, 848, and no --ctx-checkpoints of the agent's", cacheRAM, ctxCheckpoints)
+	}
+
+	envSet := vmISVC()
+	envSet.Spec.Env = []corev1.EnvVar{{Name: "LLAMA_ARG_CACHE_RAM", Value: "128"}}
+	if cacheRAM, _ = vmPromptMemoryArgs(t, envSet, vmHybridShape); cacheRAM != "" {
+		t.Errorf("LLAMA_ARG_CACHE_RAM in spec.env: --cache-ram %q, want none of the agent's", cacheRAM)
+	}
+	envSet.Spec.Env = []corev1.EnvVar{{Name: "LLAMA_ARG_CTX_CHECKPOINTS", Value: "2"}}
+	cacheRAM, ctxCheckpoints = vmPromptMemoryArgs(t, envSet, vmHybridShape)
+	if cacheRAM != "848" || ctxCheckpoints != "" {
+		t.Errorf("LLAMA_ARG_CTX_CHECKPOINTS=2 in spec.env: --cache-ram %q --ctx-checkpoints %q, want 848 "+
+			"and none of the agent's", cacheRAM, ctxCheckpoints)
+	}
+}
+
+// TestBuildVMEngineSpec_PromptMemoryOffWhenTheGuestHoldsTheModel: weights or
+// a KV cache on the guest's CPU are not sized, so the guest gets no cache.
+func TestBuildVMEngineSpec_PromptMemoryOffWhenTheGuestHoldsTheModel(t *testing.T) {
+	for name, extraArgs := range map[string][]string{
+		"partial offload": {"-ngl", "32"},
+		"cpu moe":         {"--cpu-moe"},
+		"no kv offload":   {"-nkvo"},
+		"tensor override": {"-ot", "exps=CPU"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isvc := vmISVC()
+			isvc.Spec.ExtraArgs = extraArgs
+			cacheRAM, ctxCheckpoints := vmPromptMemoryArgs(t, isvc, vmHybridShape)
+			if cacheRAM != "0" || ctxCheckpoints != "0" {
+				t.Errorf("--cache-ram %q --ctx-checkpoints %q, want 0 and 0", cacheRAM, ctxCheckpoints)
+			}
+		})
+	}
+}
+
+// TestBuildVMEngineSpec_EmbeddingPromptMemoryUnchanged: an embedding or
+// rerank service keeps the --cache-ram 0 its mode sets and gets no
+// checkpoints, which llama-server makes only for completions.
+func TestBuildVMEngineSpec_EmbeddingPromptMemoryUnchanged(t *testing.T) {
+	for _, mode := range []string{inferencev1alpha1.ServingModeEmbedding, inferencev1alpha1.ServingModeRerank} {
+		isvc := vmISVC()
+		isvc.Spec.Mode = mode
+		cacheRAM, ctxCheckpoints := vmPromptMemoryArgs(t, isvc, vmHybridShape)
+		if cacheRAM != "0" || ctxCheckpoints != "" {
+			t.Errorf("%s: --cache-ram %q --ctx-checkpoints %q, want the mode's 0 and none", mode,
+				cacheRAM, ctxCheckpoints)
+		}
+	}
+}
+
+// TestShapeFromParsed_TokenEmbeddingBytes: the header's tensor index sizes
+// the token embeddings a VM engine keeps in the guest.
+func TestShapeFromParsed_TokenEmbeddingBytes(t *testing.T) {
+	parsed, err := gguf.Parse(bytes.NewReader(buildTestGGUF("llama", qwen3_32BShape)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.TensorInfo = []gguf.TensorInfo{{
+		Name: gguf.TokenEmbeddingTensorName, Dimensions: []uint64{5120, 151936}, Type: gguf.GGMLTypeQ8_0}}
+	if got, want := shapeFromParsed(parsed).TokenEmbeddingBytes, uint64(5120*151936/32*34); got != want {
+		t.Errorf("TokenEmbeddingBytes = %d, want %d", got, want)
 	}
 }
 
@@ -69,7 +225,7 @@ func TestBuildVMEngineSpec_KeepsTheServicesLoadMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildVMEngineSpec: %v", err)
 	}
-	args, _ := spec.Args("/models/m.gguf", "")
+	args, _ := spec.Args("/models/m.gguf", "", attentionShape{})
 	if slices.Contains(args, "--load-mode") || !slices.Contains(args, "-lm") {
 		t.Errorf("args = %v, want the service's -lm mmap and no default --load-mode", args)
 	}
@@ -139,7 +295,7 @@ func TestVMEngineArgsAreThePodArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildVMEngineSpec: %v", err)
 	}
-	vmArgs, _ := spec.Args("/models/m.gguf", "")
+	vmArgs, _ := spec.Args("/models/m.gguf", "", attentionShape{})
 	podArgs := (&controller.LlamaCppBackend{}).BuildArgs(isvc, model, "/models/m.gguf", "", 8080)
 
 	listener := func(args []string, flags ...string) []string {
@@ -402,7 +558,7 @@ func TestComputeSpecHash_CoversEveryVMEngineField(t *testing.T) {
 		if err != nil {
 			return renderedEngine{Err: err.Error()}
 		}
-		args, _ := spec.Args("/models/m.gguf", "")
+		args, _ := spec.Args("/models/m.gguf", "", attentionShape{})
 		spec.Args = nil
 		return renderedEngine{Spec: *spec, Args: args}
 	}

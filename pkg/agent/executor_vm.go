@@ -65,6 +65,10 @@ type VMExecutor struct {
 	// point the health wait at a fake server.
 	allocatePort func() (int, error)
 
+	// modelShapes reads the shape of each model file the engine args are
+	// sized for.
+	modelShapes ggufShapeCache
+
 	childTracker
 	engineEnv
 }
@@ -107,7 +111,13 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 		return nil, fmt.Errorf("failed to allocate port: %w", err)
 	}
 
-	engineArgs, warnings := config.VMEngine.Args(share.guestPath(modelPath), share.guestPath(staged.MmprojPath))
+	modelShape, noShape := e.modelShapes.shapeOf(modelPath, true)
+	if noShape != "" {
+		e.logger.Warnw("the VM engine's prompt cache is off: the model file's GGUF header gives no shape",
+			"namespace", config.Namespace, "name", config.Name, "reason", noShape)
+	}
+	engineArgs, warnings := config.VMEngine.Args(share.guestPath(modelPath), share.guestPath(staged.MmprojPath),
+		modelShape)
 	for _, warning := range warnings {
 		e.logger.Infow(warning.Error(), "namespace", config.Namespace, "name", config.Name)
 	}

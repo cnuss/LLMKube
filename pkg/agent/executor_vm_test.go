@@ -85,7 +85,7 @@ func vmExecutorFixture(t *testing.T, script string) (*VMExecutor, ExecutorConfig
 			CPUs:      6,
 			MemoryMiB: 3072,
 			MetalGPU:  true,
-			Args: func(guestModelPath, _ string) ([]string, []error) {
+			Args: func(guestModelPath, _ string, _ attentionShape) ([]string, []error) {
 				return []string{"--model", guestModelPath, "--host", "/run/llmkube-engine.sock"}, nil
 			},
 		},
@@ -159,6 +159,29 @@ func TestVMStartProcess_CommandLine(t *testing.T) {
 	}
 	if proc.Port != port || proc.ModelPath != filepath.Join(store, "m", "model.gguf") || !proc.Healthy {
 		t.Errorf("process = %+v, want port %d, the host model path, healthy", proc, port)
+	}
+}
+
+// TestVMStartProcess_SizesArgsFromTheModelHeader: the engine args are
+// rendered for the shape in the staged model file's GGUF header.
+func TestVMStartProcess_SizesArgsFromTheModelHeader(t *testing.T) {
+	e, cfg, _ := vmExecutorFixture(t, "exec sleep 60\n")
+	port := healthyPort(t)
+	e.allocatePort = func() (int, error) { return port, nil }
+	var rendered attentionShape
+	cfg.VMEngine.Args = func(guestModelPath, _ string, modelShape attentionShape) ([]string, []error) {
+		rendered = modelShape
+		return []string{"--model", guestModelPath}, nil
+	}
+	writeTestGGUF(t, filepath.Join(e.models.modelStorePath, "m", "model.gguf"), qwen3_32BShape)
+
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	t.Cleanup(func() { _ = e.StopProcess(proc.PID) })
+	if rendered.LayerCount != 64 || rendered.EmbeddingSize != 5120 {
+		t.Errorf("Args got shape %+v, want the header's 64 blocks of width 5120", rendered)
 	}
 }
 
@@ -305,7 +328,7 @@ func TestVMStartProcess_StagedFileSet(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg.VMEngine.Args = func(guestModelPath, guestMmprojPath string) ([]string, []error) {
+	cfg.VMEngine.Args = func(guestModelPath, guestMmprojPath string, _ attentionShape) ([]string, []error) {
 		return []string{"--model", guestModelPath, "--mmproj", guestMmprojPath}, nil
 	}
 
