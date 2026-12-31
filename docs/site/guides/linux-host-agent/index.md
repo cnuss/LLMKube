@@ -398,8 +398,8 @@ spec:
   routes:
     - {method: POST, path: /v1/score}
   memory: {residentBytes: 2Gi}
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 60}
-  readinessProbe: {httpGet: {path: /health}}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 2, failureThreshold: 60}
+  readinessProbe: {httpGet: {path: /health, port: engine}}
 ```
 
 A path is absolute and canonical, with no query; there are no wildcards.
@@ -431,10 +431,13 @@ spec:
   args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}"]
   devices: [vendor.example/accelerator=0]
   volumes:
-    - {hostPath: /home/pi/.local/share/my-engine, containerPath: /var/lib/my-engine}
+    - name: state
+      hostPath: {path: /home/pi/.local/share/my-engine, type: Directory}
+  volumeMounts:
+    - {name: state, mountPath: /var/lib/my-engine}
   memory: {residentBytes: 2Gi}
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 60}
-  readinessProbe: {httpGet: {path: /health}}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 2, failureThreshold: 60}
+  readinessProbe: {httpGet: {path: /health, port: engine}}
 ---
 apiVersion: inference.llmkube.dev/v1alpha1
 kind: InferenceService
@@ -470,7 +473,8 @@ What the container gets:
 - **A read-only root.** The image's filesystem is read-only, with tmpfs on
   `/tmp`, `/var/tmp` and `/run`; the engine writes only there and to its
   volumes. An engine that writes under `$HOME` needs `HOME` set to a writable
-  path in the MetalRuntime's `env` (`HOME: /tmp`), or a volume there.
+  path in the MetalRuntime's `env` (`{name: HOME, value: /tmp}`), or a volume
+  there.
 - **The agent's user.** The engine runs as the agent's own uid and gid
   (`--userns keep-id`), whatever user the image names, so what it writes into
   a volume belongs to the agent's user on the host.
@@ -486,12 +490,26 @@ What the container gets:
   driver (an accelerator's runtime library, say), never its C library, loader
   or other base libraries, which can break the image's own. The Hailo-10H
   page has a [worked CDI spec](/docs/guides/linux-host-agent/hailo#serve-laya-with-the-podman-executor).
-- **Volumes inside `--allowed-volume-roots`.** `spec.volumes` mounts host
-  directories, read-write unless `readOnly`, for state the engine keeps across
-  restarts. Each `hostPath` must resolve, symlinks followed, inside a
-  directory the agent's `--allowed-volume-roots` names (comma-separated
-  absolute directories that exist; none by default), or the start is refused
-  with `VolumeNotAllowed`. `containerPath` may not be `/models` or below it.
+- **Volumes inside `--allowed-volume-roots`.** `spec.volumes` and
+  `spec.volumeMounts` are a Pod's: each volume is a `name` and a `hostPath`,
+  the only source, and each mount mounts a volume by name at `mountPath`,
+  read-write unless `readOnly`, for state the engine keeps across restarts.
+  Each `hostPath.path` must resolve, symlinks followed, inside a directory
+  the agent's `--allowed-volume-roots` names (comma-separated absolute
+  directories that exist; none by default), or the start is refused with
+  `VolumeNotAllowed`. `mountPath` may not be `/` or `/models` and below it,
+  and `subPath`, `subPathExpr`, `mountPropagation` other than `None` and
+  `recursiveReadOnly` other than `Disabled` are refused.
+- **`hostPath.type`, as the kubelet checks it.** Before the container starts
+  the agent checks each volume's `hostPath.type`: `Directory`, `File`,
+  `Socket`, `CharDevice` and `BlockDevice` must exist as one;
+  `DirectoryOrCreate` creates a missing directory (mode 0755) and
+  `FileOrCreate` a missing file (0644); unset checks nothing, and a missing
+  path then fails podman's mount. A volume that fails its check, or one a
+  writable mount names that the agent's user cannot write to, refuses the
+  start with `VolumeNotAvailable`, and the engine does not run without it.
+  Give a volume whose contents matter `type: Directory`, so a missing or
+  unmounted directory stops the engine instead of handing it an empty one.
 - **A ServiceAccount token, read-only.** With the MetalRuntime's
   `spec.serviceAccountToken`, the engine's token directory is mounted
   read-only at `/run/llmkube/serviceaccount`, and `{serviceAccountTokenPath}`

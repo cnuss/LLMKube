@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	corev1 "k8s.io/api/core/v1"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/agent/policy"
@@ -147,24 +148,189 @@ func TestResolveContainerVolumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := &resolvedMetalRuntime{Name: "engine"}
-	rt.Spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: state, ContainerPath: "/state"}}
-	volumes, err := resolveContainerVolumes(rt, roots, "")
-	if err != nil || len(volumes) != 1 || volumes[0].HostPath != state {
-		t.Fatalf("volumes = %+v, %v; want %s mounted", volumes, err, state)
+	rt.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/state"},
+		{Name: "state", MountPath: "/config", ReadOnly: true}}
+	rt.Spec.Volumes = []corev1.Volume{hostPathVolume("state", state, corev1.HostPathDirectory)}
+	volumes, err := resolveContainerVolumes(rt, roots, "", true)
+	want := []containerVolume{{HostPath: state, ContainerPath: "/state"},
+		{HostPath: state, ContainerPath: "/config", ReadOnly: true}}
+	if err != nil || !reflect.DeepEqual(volumes, want) {
+		t.Fatalf("volumes = %+v, %v; want %+v", volumes, err, want)
 	}
 
 	for _, hostPath := range []string{outside, link} {
-		rt.Spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: hostPath, ContainerPath: "/state"}}
-		_, err := resolveContainerVolumes(rt, roots, "")
+		rt.Spec.Volumes = []corev1.Volume{hostPathVolume("state", hostPath, corev1.HostPathDirectory)}
+		_, err := resolveContainerVolumes(rt, roots, "", true)
 		var notAllowed *VolumeNotAllowedError
 		if !errors.As(err, &notAllowed) || !strings.Contains(err.Error(), "--allowed-volume-roots") {
 			t.Errorf("hostPath %s: err = %v, want a VolumeNotAllowedError naming --allowed-volume-roots", hostPath, err)
 		}
 	}
-	rt.Spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: state, ContainerPath: "/state"}}
-	if _, err := resolveContainerVolumes(rt, policy.Roots{}, ""); err == nil ||
+	rt.Spec.Volumes = []corev1.Volume{hostPathVolume("state", state, corev1.HostPathDirectory)}
+	if _, err := resolveContainerVolumes(rt, policy.Roots{}, "", true); err == nil ||
 		!strings.Contains(err.Error(), "(none)") {
 		t.Errorf("no roots: err = %v, want a refusal naming none", err)
+	}
+}
+
+// TestResolveContainerVolumes_HostPathType: hostPath.type is checked as the
+// kubelet checks it, and a missing DirectoryOrCreate or FileOrCreate path is
+// created only with createMissing.
+func TestResolveContainerVolumes_HostPathType(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := ParseAllowedVolumeRoots([]string{root, "/dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(root, "missing")
+	for _, tc := range []struct {
+		name     string
+		hostPath string
+		pathType corev1.HostPathType
+		want     string
+	}{
+		{"unset on a missing path", missing, corev1.HostPathUnset, ""},
+		{"Directory on a directory", dir, corev1.HostPathDirectory, ""},
+		{"Directory on a missing path", missing, corev1.HostPathDirectory, "does not exist"},
+		{"Directory on a file", file, corev1.HostPathDirectory, "is a regular file"},
+		{"DirectoryOrCreate on a file", file, corev1.HostPathDirectoryOrCreate, "is a regular file"},
+		{"File on a file", file, corev1.HostPathFile, ""},
+		{"File on a directory", dir, corev1.HostPathFile, "is a directory"},
+		{"File on a missing path", missing, corev1.HostPathFile, "does not exist"},
+		{"FileOrCreate on a directory", dir, corev1.HostPathFileOrCreate, "is a directory"},
+		{"CharDevice on /dev/null", "/dev/null", corev1.HostPathCharDev, ""},
+		{"BlockDevice on /dev/null", "/dev/null", corev1.HostPathBlockDev, "is a character device"},
+		{"Socket on a file", file, corev1.HostPathSocket, "is a regular file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &resolvedMetalRuntime{Name: "engine"}
+			rt.Spec.Volumes = []corev1.Volume{hostPathVolume("state", tc.hostPath, tc.pathType)}
+			_, err := resolveContainerVolumes(rt, roots, "", true)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+				return
+			}
+			var notAvailable *VolumeNotAvailableError
+			if !errors.As(err, &notAvailable) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want a VolumeNotAvailableError containing %q", err, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		pathType corev1.HostPathType
+		isDir    bool
+		mode     os.FileMode
+	}{
+		{corev1.HostPathDirectoryOrCreate, true, hostPathDirectoryMode},
+		{corev1.HostPathFileOrCreate, false, hostPathFileMode},
+	} {
+		created := filepath.Join(root, string(tc.pathType))
+		rt := &resolvedMetalRuntime{Name: "engine"}
+		rt.Spec.Volumes = []corev1.Volume{hostPathVolume("state", created, tc.pathType)}
+		if _, err := resolveContainerVolumes(rt, roots, "", false); err != nil {
+			t.Fatalf("%s before the start: %v", tc.pathType, err)
+		}
+		if _, err := os.Stat(created); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s created %s before the start: %v", tc.pathType, created, err)
+		}
+		if _, err := resolveContainerVolumes(rt, roots, "", true); err != nil {
+			t.Fatalf("%s at the start: %v", tc.pathType, err)
+		}
+		info, err := os.Stat(created)
+		if err != nil || info.IsDir() != tc.isDir || info.Mode().Perm() != tc.mode&^currentUmask(t) {
+			t.Errorf("%s created %v, %v; want directory %t, mode %s", tc.pathType, info, err, tc.isDir, tc.mode)
+		}
+	}
+}
+
+// currentUmask is the process's umask, which narrows the modes os.MkdirAll
+// and os.OpenFile create with.
+func currentUmask(t *testing.T) os.FileMode {
+	t.Helper()
+	probe := filepath.Join(t.TempDir(), "umask")
+	if err := os.WriteFile(probe, nil, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 0o777 &^ info.Mode().Perm()
+}
+
+// TestMetalRuntimeStartProcess_RefusesAMissingDirectoryVolume: the engine
+// whose Directory volume is missing, or whose writable mount cannot write to
+// its directory, is never run, and the start fails with a
+// *VolumeNotAvailableError; a missing DirectoryOrCreate directory is created
+// and mounted writable.
+func TestMetalRuntimeStartProcess_RefusesAMissingDirectoryVolume(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := ParseAllowedVolumeRoots([]string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := filepath.Join(root, "laya")
+	start := func(t *testing.T, pathType corev1.HostPathType) (*fakeContainers, error) {
+		e, cfg, containers, _ := containerExecutorFixture(t)
+		e.volumeRoots = roots
+		cfg.MetalRuntime.Spec.Volumes = []corev1.Volume{hostPathVolume("laya", labels, pathType)}
+		cfg.MetalRuntime.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "laya", MountPath: labels}}
+		proc, err := e.StartProcess(context.Background(), cfg)
+		if err == nil {
+			t.Cleanup(func() { _ = e.StopProcess(proc.PID) })
+		}
+		return containers, err
+	}
+
+	containers, err := start(t, corev1.HostPathDirectory)
+	var notAvailable *VolumeNotAvailableError
+	if !errors.As(err, &notAvailable) || len(containers.runArgs) != 0 {
+		t.Fatalf("a missing Directory: err = %v, podman runs = %d; want a VolumeNotAvailableError and no run",
+			err, len(containers.runArgs))
+	}
+
+	containers, err = start(t, corev1.HostPathDirectoryOrCreate)
+	if err != nil || len(containers.runArgs) != 1 {
+		t.Fatalf("a missing DirectoryOrCreate: err = %v, podman runs = %d; want one run", err,
+			len(containers.runArgs))
+	}
+	if info, err := os.Stat(labels); err != nil || !info.IsDir() {
+		t.Fatalf("DirectoryOrCreate left %s: %v", labels, err)
+	}
+	mount := "type=bind,source=" + labels + ",destination=" + labels
+	if !slices.Contains(containers.runArgs[0], mount) {
+		t.Errorf("run args %q do not mount %s writable", containers.runArgs[0], labels)
+	}
+
+	if os.Getuid() == 0 {
+		return
+	}
+	if err := os.Chmod(labels, 0o500); err != nil { //nolint:gosec // G302: a directory, made read-only
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(labels, 0o700) }) //nolint:gosec // G302: a directory, made writable again
+	containers, err = start(t, corev1.HostPathDirectory)
+	if !errors.As(err, &notAvailable) || !strings.Contains(err.Error(), "not writable") ||
+		len(containers.runArgs) != 0 {
+		t.Fatalf("a read-only directory mounted writable: err = %v, podman runs = %d; want a refusal and no run",
+			err, len(containers.runArgs))
 	}
 }
 

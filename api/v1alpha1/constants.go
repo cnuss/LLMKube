@@ -403,6 +403,12 @@ const (
 	// agent's --allowed-volume-roots.
 	ReasonVolumeNotAllowed string = "VolumeNotAllowed"
 
+	// ReasonVolumeNotAvailable is set when a spec.executor podman service's
+	// MetalRuntime declares a spec.volumes hostPath that fails its
+	// hostPath.type check, or that a writable spec.volumeMounts mount cannot
+	// write to.
+	ReasonVolumeNotAvailable string = "VolumeNotAvailable"
+
 	// ReasonExecutorNotSupportedByRuntime is set when the service's
 	// MetalRuntime lists spec.executors and the service's spec.executor
 	// (native when unset) is not among them.
@@ -471,6 +477,7 @@ var MetalAgentRefusalReasons = []string{
 	ReasonExecutorNotAvailable,
 	ReasonDeviceNotAvailable,
 	ReasonVolumeNotAllowed,
+	ReasonVolumeNotAvailable,
 	ReasonExecutorNotSupportedByRuntime,
 	ReasonMetalRuntimeNeedsImage,
 	ReasonImagePlatformNotAvailable,

@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -142,7 +143,8 @@ func (a *MetalAgent) podmanExecutorRefusal(runtime string) string {
 // rt, or returns nil: ExecutorNotAvailable for a daemon, which runs in no
 // container, MetalRuntimeNeedsImage for a service with no spec.image, and
 // VolumeNotAllowed for a spec.volumes hostPath outside
-// --allowed-volume-roots.
+// --allowed-volume-roots, and VolumeNotAvailable for one that fails its
+// hostPath.type check or that a writable mount cannot write to.
 func (a *MetalAgent) refuseContainerEngine(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, rt *resolvedMetalRuntime,
 ) error {
@@ -159,7 +161,11 @@ func (a *MetalAgent) refuseContainerEngine(
 			"runs the service's spec.image as MetalRuntime %q's engine: set spec.image",
 			inferencev1alpha1.ExecutorPodman, rt.Name))
 	}
-	if _, err := resolveContainerVolumes(rt, a.config.AllowedVolumeRoots, a.home); err != nil {
+	if _, err := resolveContainerVolumes(rt, a.config.AllowedVolumeRoots, a.home, false); err != nil {
+		var notAvailable *VolumeNotAvailableError
+		if errors.As(err, &notAvailable) {
+			return a.refuseStart(ctx, isvc, EventReasonVolumeNotAvailable, err.Error())
+		}
 		return a.refuseStart(ctx, isvc, EventReasonVolumeNotAllowed, err.Error())
 	}
 	return nil

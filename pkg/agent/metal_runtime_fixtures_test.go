@@ -48,7 +48,7 @@ spec:
   args: [serve, --profile, "{modelPath}",
     --host, "{bindHost}", --port, "{port}", --output, jsonl]
   memory: {residentBytes: 9Gi}
-  startupProbe: {tcpSocket: {}, periodSeconds: 2, failureThreshold: 450}
+  startupProbe: {tcpSocket: {port: engine}, periodSeconds: 2, failureThreshold: 450}
   readinessProbe:
     exec: {command: [llmkube-metal-agent, probe, chat, --port, "{port}", --model, "{servedModel}"]}
     periodSeconds: 60
@@ -62,10 +62,10 @@ spec:
   binary: coli
   args: [serve, --model, "{modelPath}",
     --host, "{bindHost}", --port, "{port}", --model-id, "{servedModel}"]
-  env: {COLI_METAL: "1"}
+  env: [{name: COLI_METAL, value: "1"}]
   memory: {residentBytes: 12Gi}
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 5, failureThreshold: 360}
-  readinessProbe: {httpGet: {path: /health}}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 5, failureThreshold: 360}
+  readinessProbe: {httpGet: {path: /health, port: engine}}
 ---
 apiVersion: inference.llmkube.dev/v1alpha1
 kind: MetalRuntime
@@ -74,10 +74,10 @@ spec:
   binary: SwiftLM
   args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}",
     --no-vision, --stream-experts, --prefill-size, "4096"]
-  env: {SWIFTLM_TOP_K: "8"}
+  env: [{name: SWIFTLM_TOP_K, value: "8"}]
   output: {stdout: Discard}
   memory: {residentBytes: 7Gi}
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 300}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 2, failureThreshold: 300}
   readinessProbe:
     exec: {command: [llmkube-metal-agent, probe, chat, --port, "{port}", --model, "{servedModel}"]}
     periodSeconds: 60
@@ -113,8 +113,8 @@ spec:
   routes:
     - {method: POST, path: /v1/systemone}
   memory: {residentBytes: 1536Mi}
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 60}
-  readinessProbe: {httpGet: {path: /health}}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 2, failureThreshold: 60}
+  readinessProbe: {httpGet: {path: /health, port: engine}}
 `
 
 // realEngineMetalRuntime returns the MetalRuntime of realEngineMetalRuntimes
@@ -196,15 +196,25 @@ func testDaemonMetalRuntime(name string, port int, apiPrefix string) *inferencev
 			Daemon: &inferencev1alpha1.MetalRuntimeDaemon{
 				Port: int32(port), APIPrefix: apiPrefix, //nolint:gosec // G115: a test port
 			},
-			Lifecycle: &inferencev1alpha1.MetalRuntimeLifecycle{
-				PostStart: &inferencev1alpha1.MetalRuntimeLifecycleHandler{Exec: &corev1.ExecAction{
+			Lifecycle: &corev1.Lifecycle{
+				PostStart: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
 					Command: []string{loader, "load", "{servedModel}"}}},
-				PreStop: &inferencev1alpha1.MetalRuntimeLifecycleHandler{Exec: &corev1.ExecAction{
+				PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
 					Command: []string{loader, "unload", "{servedModel}"}}},
 			},
 			Memory: inferencev1alpha1.MetalRuntimeMemory{ResidentBytes: &resident},
 		},
 	}
+}
+
+// hostPathVolume is a spec.volumes entry named name for hostPath, with
+// hostPath.type pathType, or unset for "".
+func hostPathVolume(name, hostPath string, pathType corev1.HostPathType) corev1.Volume {
+	source := &corev1.HostPathVolumeSource{Path: hostPath}
+	if pathType != corev1.HostPathUnset {
+		source.Type = &pathType
+	}
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{HostPath: source}}
 }
 
 // metalRuntimeISVC is the refusal fixture InferenceService whose runtime

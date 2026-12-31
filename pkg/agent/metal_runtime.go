@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"path"
@@ -85,8 +84,8 @@ var placeholderRE = regexp.MustCompile(`\{([A-Za-z][A-Za-z0-9]*)\}`)
 const minimumGraceAfterPreStop = 2 * time.Second
 
 // resolvedMetalRuntime is a MetalRuntime as this host runs it: its spec, its
-// probes and lifecycle handlers as Kubernetes types with the probe defaults
-// applied, and the path each program it runs resolved to.
+// probes with the probe defaults applied, its lifecycle handlers, and the path
+// each program it runs resolved to.
 type resolvedMetalRuntime struct {
 	Name string
 	Spec inferencev1alpha1.MetalRuntimeSpec
@@ -101,20 +100,20 @@ type resolvedMetalRuntime struct {
 	ProgramPaths map[string]string
 }
 
-// newResolvedMetalRuntime converts spec's probes and lifecycle handlers and
+// newResolvedMetalRuntime copies spec's probes and lifecycle handlers and
 // validates the result; ProgramPaths is left for the caller to fill.
 func newResolvedMetalRuntime(name string, spec inferencev1alpha1.MetalRuntimeSpec) (resolvedMetalRuntime, error) {
 	rt := resolvedMetalRuntime{
 		Name: name,
 		Spec: *spec.DeepCopy(),
 		Probes: withMetalRuntimeProbeDefaults(metalRuntimeProbes{
-			Startup:   spec.StartupProbe.CoreV1Probe(),
-			Readiness: spec.ReadinessProbe.CoreV1Probe(),
-			Liveness:  spec.LivenessProbe.CoreV1Probe(),
+			Startup:   spec.StartupProbe.DeepCopy(),
+			Readiness: spec.ReadinessProbe.DeepCopy(),
+			Liveness:  spec.LivenessProbe.DeepCopy(),
 		}),
 	}
 	if lc := spec.Lifecycle; lc != nil {
-		rt.PostStart, rt.PreStop = lc.PostStart.CoreV1LifecycleHandler(), lc.PreStop.CoreV1LifecycleHandler()
+		rt.PostStart, rt.PreStop = lc.PostStart.DeepCopy(), lc.PreStop.DeepCopy()
 	}
 	if err := validateMetalRuntime(rt); err != nil {
 		return resolvedMetalRuntime{}, err
@@ -229,6 +228,9 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 		spec.Lifecycle.PreStop == nil):
 		return errors.New("a daemon needs lifecycle.postStart, which loads a model into it, " +
 			"and lifecycle.preStop, which unloads it")
+	case spec.Lifecycle != nil && spec.Lifecycle.StopSignal != nil:
+		return errors.New("lifecycle.stopSignal is not supported for a MetalRuntime: the agent stops a binary " +
+			"with SIGTERM")
 	case spec.Daemon != nil && spec.Output != nil:
 		return errors.New("spec.output is where the agent sends the stdout and stderr of an engine it starts; " +
 			"the agent starts no daemon")
@@ -245,7 +247,7 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	if err := validateMetalRuntimeDevices(spec.Devices); err != nil {
 		return err
 	}
-	if err := validateMetalRuntimeVolumes(spec.Volumes); err != nil {
+	if err := validateMetalRuntimeVolumes(spec.Volumes, spec.VolumeMounts); err != nil {
 		return err
 	}
 	if err := validateMetalRuntimeServiceAccountToken(spec); err != nil {
@@ -256,10 +258,8 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 			return fmt.Errorf("spec.routes[%d]: %w", i, err)
 		}
 	}
-	for name := range spec.Env {
-		if !envNameRE.MatchString(name) {
-			return fmt.Errorf("spec.env name %q must match %s", name, envNameRE.String())
-		}
+	if err := validateMetalRuntimeEnv(spec.Env); err != nil {
+		return err
 	}
 	if err := validateMetalRuntimeMemory(spec.Memory); err != nil {
 		return err
@@ -278,6 +278,31 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	}
 	return validateLifecycleHandler(lifecycleHookPreStop, rt.PreStop)
 }
+
+// validateMetalRuntimeEnv refuses a spec.env the CRD would: a name listed
+// twice, a valueFrom, or more than maxMetalRuntimeEnvVars variables; and a
+// name that is not a POSIX environment variable name.
+func validateMetalRuntimeEnv(env []corev1.EnvVar) error {
+	if len(env) > maxMetalRuntimeEnvVars {
+		return fmt.Errorf("spec.env sets %d variables; at most %d", len(env), maxMetalRuntimeEnvVars)
+	}
+	for i, variable := range env {
+		if !envNameRE.MatchString(variable.Name) {
+			return fmt.Errorf("spec.env[%d] name %q must match %s", i, variable.Name, envNameRE.String())
+		}
+		if variable.ValueFrom != nil {
+			return fmt.Errorf("spec.env[%d] %s sets valueFrom, which a MetalRuntime does not support; set value",
+				i, variable.Name)
+		}
+		if slices.ContainsFunc(env[:i], func(other corev1.EnvVar) bool { return other.Name == variable.Name }) {
+			return fmt.Errorf("spec.env lists %s twice", variable.Name)
+		}
+	}
+	return nil
+}
+
+// maxMetalRuntimeEnvVars is the CRD's spec.env MaxItems.
+const maxMetalRuntimeEnvVars = 64
 
 // validateMetalRuntimeOutput refuses a spec.output stream destination the
 // CRD would: one other than LogFile and Discard.
@@ -340,31 +365,72 @@ func validateMetalRuntimeDevices(devices []string) error {
 	return nil
 }
 
-// validateMetalRuntimeVolumes refuses a spec.volumes the CRD would: a path
-// that is not absolute and canonical or holds a comma, a containerPath of
-// /models or under it, or a containerPath listed twice.
-func validateMetalRuntimeVolumes(volumes []inferencev1alpha1.MetalRuntimeVolume) error {
+// metalRuntimeHostPathTypes are the hostPath.type values the agent checks.
+var metalRuntimeHostPathTypes = []corev1.HostPathType{
+	corev1.HostPathUnset, corev1.HostPathDirectory, corev1.HostPathDirectoryOrCreate, corev1.HostPathFile,
+	corev1.HostPathFileOrCreate, corev1.HostPathSocket, corev1.HostPathCharDev, corev1.HostPathBlockDev,
+}
+
+// volumeNameRE matches a DNS label, the form of a volume's name.
+var volumeNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// validateMetalRuntimeVolumes refuses a spec.volumes and spec.volumeMounts
+// the CRD would: a volume whose name is not a DNS label or whose source is
+// not hostPath alone, a hostPath.path that is not absolute and canonical or
+// holds a comma, a hostPath.type the agent does not check, and a mount that
+// names no volume, whose mountPath is not absolute and canonical, holds a
+// comma or is / or /models and below, that sets subPath or subPathExpr, a
+// mountPropagation other than None or a recursiveReadOnly other than
+// Disabled; and a name or mountPath listed twice.
+func validateMetalRuntimeVolumes(volumes []corev1.Volume, mounts []corev1.VolumeMount) error {
 	for i, v := range volumes {
-		for _, p := range []struct{ field, value string }{
-			{"hostPath", v.HostPath}, {"containerPath", v.ContainerPath},
-		} {
-			if !path.IsAbs(p.value) || path.Clean(p.value) != p.value || strings.Contains(p.value, ",") {
-				return fmt.Errorf("spec.volumes[%d].%s %q must be an absolute, canonical path with no comma",
-					i, p.field, p.value)
-			}
+		field := fmt.Sprintf("spec.volumes[%d]", i)
+		if len(v.Name) > 63 || !volumeNameRE.MatchString(v.Name) {
+			return fmt.Errorf("%s.name %q must be a DNS label", field, v.Name)
 		}
-		if v.ContainerPath == "/" || v.ContainerPath == containerModelDir ||
-			strings.HasPrefix(v.ContainerPath, containerModelDir+"/") {
-			return fmt.Errorf("spec.volumes[%d].containerPath %q must not be / or %s and below, where the agent "+
-				"mounts the model", i, v.ContainerPath, containerModelDir)
+		if slices.ContainsFunc(volumes[:i], func(other corev1.Volume) bool { return other.Name == v.Name }) {
+			return fmt.Errorf("spec.volumes lists %s twice", v.Name)
 		}
-		if slices.ContainsFunc(volumes[:i], func(other inferencev1alpha1.MetalRuntimeVolume) bool {
-			return other.ContainerPath == v.ContainerPath
-		}) {
-			return fmt.Errorf("spec.volumes mounts two directories at %q", v.ContainerPath)
+		if v.HostPath == nil || (v.VolumeSource != corev1.VolumeSource{HostPath: v.HostPath}) {
+			return fmt.Errorf("%s %s: a MetalRuntime volume's only source is hostPath", field, v.Name)
+		}
+		if p := v.HostPath.Path; !isCanonicalBindMountPath(p) {
+			return fmt.Errorf("%s.hostPath.path %q must be an absolute, canonical path with no comma", field, p)
+		}
+		if t := v.HostPath.Type; t != nil && !slices.Contains(metalRuntimeHostPathTypes, *t) {
+			return fmt.Errorf("%s.hostPath.type %s is not one the agent checks", field, *t)
+		}
+	}
+	for i, m := range mounts {
+		field := fmt.Sprintf("spec.volumeMounts[%d]", i)
+		switch {
+		case !slices.ContainsFunc(volumes, func(v corev1.Volume) bool { return v.Name == m.Name }):
+			return fmt.Errorf("%s.name %q is the name of no volume of spec.volumes", field, m.Name)
+		case !isCanonicalBindMountPath(m.MountPath):
+			return fmt.Errorf("%s.mountPath %q must be an absolute, canonical path with no comma", field, m.MountPath)
+		case m.MountPath == "/" || m.MountPath == containerModelDir ||
+			strings.HasPrefix(m.MountPath, containerModelDir+"/"):
+			return fmt.Errorf("%s.mountPath %q must not be / or %s and below, where the agent mounts the model",
+				field, m.MountPath, containerModelDir)
+		case m.SubPath != "" || m.SubPathExpr != "":
+			return fmt.Errorf("%s sets subPath or subPathExpr, which a MetalRuntime does not support", field)
+		case m.MountPropagation != nil && *m.MountPropagation != corev1.MountPropagationNone:
+			return fmt.Errorf("%s.mountPropagation %s must be None or unset", field, *m.MountPropagation)
+		case m.RecursiveReadOnly != nil && *m.RecursiveReadOnly != corev1.RecursiveReadOnlyDisabled:
+			return fmt.Errorf("%s.recursiveReadOnly %s must be Disabled or unset", field, *m.RecursiveReadOnly)
+		case slices.ContainsFunc(mounts[:i], func(other corev1.VolumeMount) bool {
+			return other.MountPath == m.MountPath
+		}):
+			return fmt.Errorf("spec.volumeMounts mounts two volumes at %q", m.MountPath)
 		}
 	}
 	return nil
+}
+
+// isCanonicalBindMountPath reports whether p is an absolute, canonical path with
+// no comma, which a podman bind mount cannot carry.
+func isCanonicalBindMountPath(p string) bool {
+	return path.IsAbs(p) && path.Clean(p) == p && !strings.Contains(p, ",")
 }
 
 // validateMetalRuntimeServiceAccountToken refuses a spec.serviceAccountToken
@@ -373,7 +439,7 @@ func validateMetalRuntimeVolumes(volumes []inferencev1alpha1.MetalRuntimeVolume)
 func validateMetalRuntimeServiceAccountToken(spec inferencev1alpha1.MetalRuntimeSpec) error {
 	token := spec.ServiceAccountToken
 	if token == nil {
-		if usesServiceAccountTokenPath(spec.Args) || usesServiceAccountTokenPath(slices.Collect(maps.Values(spec.Env))) {
+		if usesServiceAccountTokenPath(spec.Args) || usesServiceAccountTokenPath(metalRuntimeEnvValues(spec.Env)) {
 			return fmt.Errorf("spec.args or spec.env passes {%s} and spec.serviceAccountToken is not set",
 				placeholderServiceAccountTokenPath)
 		}
@@ -400,14 +466,24 @@ func validateMetalRuntimeServiceAccountToken(spec inferencev1alpha1.MetalRuntime
 	if err := validateServiceAccountTokenPath(token.Path); err != nil {
 		return fmt.Errorf("spec.serviceAccountToken.path: %w", err)
 	}
-	for i, v := range spec.Volumes {
-		if v.ContainerPath == containerServiceAccountTokenDir ||
-			strings.HasPrefix(v.ContainerPath, containerServiceAccountTokenDir+"/") {
-			return fmt.Errorf("spec.volumes[%d].containerPath %q must not be %s or under it, where the agent "+
-				"mounts the serviceAccountToken", i, v.ContainerPath, containerServiceAccountTokenDir)
+	for i, m := range spec.VolumeMounts {
+		if m.MountPath == containerServiceAccountTokenDir ||
+			strings.HasPrefix(m.MountPath, containerServiceAccountTokenDir+"/") {
+			return fmt.Errorf("spec.volumeMounts[%d].mountPath %q must not be %s or under it, where the agent "+
+				"mounts the serviceAccountToken", i, m.MountPath, containerServiceAccountTokenDir)
 		}
 	}
 	return nil
+}
+
+// metalRuntimeEnvValues returns the value of each spec.env variable, in list
+// order.
+func metalRuntimeEnvValues(env []corev1.EnvVar) []string {
+	values := make([]string, 0, len(env))
+	for _, variable := range env {
+		values = append(values, variable.Value)
+	}
+	return values
 }
 
 // usesServiceAccountTokenPath reports whether an element of template carries
@@ -567,15 +643,14 @@ func metalRuntimeMemoryEstimate(memory inferencev1alpha1.MetalRuntimeMemory, mod
 	}
 }
 
-// metalRuntimeEnvEntries returns spec.env as NAME=value entries, sorted by
-// name, with {serviceAccountTokenPath} replaced by serviceAccountTokenPath.
+// metalRuntimeEnvEntries returns spec.env as NAME=value entries, in list
+// order, with {serviceAccountTokenPath} replaced by serviceAccountTokenPath.
 // No other placeholder is replaced: env values are literal.
 func metalRuntimeEnvEntries(spec inferencev1alpha1.MetalRuntimeSpec, serviceAccountTokenPath string) []string {
 	entries := make([]string, 0, len(spec.Env))
-	for name, value := range spec.Env {
-		value = strings.ReplaceAll(value, "{"+placeholderServiceAccountTokenPath+"}", serviceAccountTokenPath)
-		entries = append(entries, name+"="+value)
+	for _, variable := range spec.Env {
+		value := strings.ReplaceAll(variable.Value, "{"+placeholderServiceAccountTokenPath+"}", serviceAccountTokenPath)
+		entries = append(entries, variable.Name+"="+value)
 	}
-	slices.Sort(entries)
 	return entries
 }

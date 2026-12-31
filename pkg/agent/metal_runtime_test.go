@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
@@ -84,7 +85,7 @@ func TestRenderTemplate_RealEngines(t *testing.T) {
 			t.Errorf("%s args = %q, %v; want %q", tc.name, got, err, tc.want)
 		}
 	}
-	postStart := realEngineMetalRuntime(t, "magnitude").Spec.Lifecycle.PostStart.CoreV1LifecycleHandler()
+	postStart := realEngineMetalRuntime(t, "magnitude").Spec.Lifecycle.PostStart
 	rendered, err := renderLifecycleHandler(postStart, values)
 	if err != nil || !reflect.DeepEqual(rendered.Exec.Command, []string{"magnitude", "models", "load", "qwen-moe"}) {
 		t.Errorf("magnitude postStart = %+v, %v; want the load of qwen-moe", rendered, err)
@@ -146,9 +147,20 @@ func TestValidateMetalRuntimeSpec_Errors(t *testing.T) {
 		}(), "unknown placeholder {modelFile}"},
 		{"an env name", func() inferencev1alpha1.MetalRuntimeSpec {
 			s := base()
-			s.Env = map[string]string{"BAD-NAME": "1"}
+			s.Env = []corev1.EnvVar{{Name: "BAD-NAME", Value: "1"}}
 			return s
-		}(), "spec.env name"},
+		}(), "spec.env[0] name"},
+		{"an env valueFrom", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.Env = []corev1.EnvVar{{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}}
+			return s
+		}(), "sets valueFrom"},
+		{"an env name listed twice", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.Env = []corev1.EnvVar{{Name: "STRATA_LOG", Value: "info"}, {Name: "STRATA_LOG", Value: "debug"}}
+			return s
+		}(), "spec.env lists STRATA_LOG twice"},
 		{"an unknown stream destination", func() inferencev1alpha1.MetalRuntimeSpec {
 			s := base()
 			s.Output = &inferencev1alpha1.MetalRuntimeOutput{Stderr: "Journal"}
@@ -172,18 +184,51 @@ func TestValidateMetalRuntimeSpec_Errors(t *testing.T) {
 		}(), "is not positive"},
 		{"a grpc probe", func() inferencev1alpha1.MetalRuntimeSpec {
 			s := base()
-			s.LivenessProbe = &inferencev1alpha1.MetalRuntimeProbe{GRPC: &corev1.GRPCAction{Port: 1}}
+			s.LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{GRPC: &corev1.GRPCAction{Port: 1}}}
 			return s
 		}(), "grpc"},
 		{"a tcpSocket lifecycle handler", func() inferencev1alpha1.MetalRuntimeSpec {
 			s := base()
-			s.Lifecycle = &inferencev1alpha1.MetalRuntimeLifecycle{
-				PreStop: &inferencev1alpha1.MetalRuntimeLifecycleHandler{
-					TCPSocket: &inferencev1alpha1.MetalRuntimeTCPSocketAction{},
-				},
+			s.Lifecycle = &corev1.Lifecycle{
+				PreStop: &corev1.LifecycleHandler{TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}},
 			}
 			return s
 		}(), "deprecated"},
+		{"an httpGet probe on a numbered port", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+				Path: "/health", Port: intstr.FromInt32(8080)}}}
+			return s
+		}(), "readiness probe httpGet port 8080 must be engine"},
+		{"a tcpSocket probe with no port", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.StartupProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{}}}
+			return s
+		}(), "startup probe tcpSocket port 0 must be engine"},
+		{"an httpGet hook on another port name", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.Lifecycle = &corev1.Lifecycle{PostStart: &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{
+				Path: "/warm", Port: intstr.FromString("http")}}}
+			return s
+		}(), "lifecycle.postStart httpGet port http must be engine"},
+		{"a probe with its own grace period", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			grace := int64(30)
+			s.LivenessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}}, TerminationGracePeriodSeconds: &grace}
+			return s
+		}(), "sets terminationGracePeriodSeconds"},
+		{"a stop signal", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			signal := corev1.SIGINT
+			s.Lifecycle = &corev1.Lifecycle{StopSignal: &signal}
+			return s
+		}(), "lifecycle.stopSignal is not supported"},
+		{"a negative sleep", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: -1}}}
+			return s
+		}(), "sleep seconds -1 is negative"},
 		{"a route that is not canonical", func() inferencev1alpha1.MetalRuntimeSpec {
 			s := base()
 			s.Routes = []inferencev1alpha1.MetalRuntimeRoute{{Method: "POST", Path: "/v1/../admin"}}

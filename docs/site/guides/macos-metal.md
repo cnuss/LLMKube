@@ -946,7 +946,7 @@ spec:
   args: [serve, --profile, "{modelPath}",
     --host, "{bindHost}", --port, "{port}", --output, jsonl]
   memory: {residentBytes: 9Gi}        # 8.7 GB RSS measured for DeepSeek V4.1 Flash
-  startupProbe: {tcpSocket: {}, periodSeconds: 2, failureThreshold: 450}
+  startupProbe: {tcpSocket: {port: engine}, periodSeconds: 2, failureThreshold: 450}
   readinessProbe:
     exec: {command: [llmkube-metal-agent, probe, chat, --port, "{port}", --model, "{servedModel}"]}
     periodSeconds: 60
@@ -966,8 +966,9 @@ timeout and sets no liveness probe. Caveats for strata-dsv41 0.1.97:
   `--dspark off` turns off its drafter.
 - On 16 GB, a 128K context instead of 1M kept 2.1-2.5 tok/s, and
   `--experts 4` gave 3.0. A learned `--expert-profile FILE --vram-experts 0
-  --ssd-cache 3 --ssd-policy lfu`, with `env: {DS4_STORE_FLOOR_GB: "0"}`,
-  gave about 3.7 on short prompts. The expert profile has to be learned on
+  --ssd-cache 3 --ssd-policy lfu`, with
+  `env: [{name: DS4_STORE_FLOOR_GB, value: "0"}]`, gave about 3.7 on short
+  prompts. The expert profile has to be learned on
   the model: the shipped `expert-profile.bin` is the wrong size for DeepSeek
   V4.1.
 
@@ -985,10 +986,10 @@ spec:
   binary: coli
   args: [serve, --model, "{modelPath}",
     --host, "{bindHost}", --port, "{port}", --model-id, "{servedModel}"]
-  env: {COLI_METAL: "1"}
+  env: [{name: COLI_METAL, value: "1"}]
   memory: {residentBytes: 12Gi}
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 5, failureThreshold: 360}
-  readinessProbe: {httpGet: {path: /health}}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 5, failureThreshold: 360}
+  readinessProbe: {httpGet: {path: /health, port: engine}}
 ```
 
 Caveats for colibri 2.5.0:
@@ -1002,8 +1003,8 @@ Caveats for colibri 2.5.0:
   the start as `StartFailed` with the exit status and the tail of the
   engine's log, and retries on the restart backoff (10 seconds, doubling up to
   5 minutes), which keeps failing until the model or the host changes.
-  `env: {COLI_RAM_OVERCOMMIT: "1"}` overrides colibri's check; that is not
-  recommended.
+  `env: [{name: COLI_RAM_OVERCOMMIT, value: "1"}]` overrides colibri's check;
+  that is not recommended.
 - The low-memory settings `TRUNK_RESIDENT_LAYERS=0 COLI_MMAP=1 RAM_GB=2` did
   not lower the resident memory of a GGUF model (14.5 GB to about 14.1 GB):
   colibri maps dense layers only from its own imported format.
@@ -1021,10 +1022,10 @@ spec:
   binary: SwiftLM                     # from the release tarball, with mlx.metallib beside it
   args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}",
     --no-vision, --stream-experts, --prefill-size, "4096"]
-  env: {SWIFTLM_TOP_K: "8"}           # experts per token: 8 ~12 tok/s, 6 ~14-15, 4 ~18 and less accurate
+  env: [{name: SWIFTLM_TOP_K, value: "8"}] # experts per token: 8 ~12 tok/s, 6 ~14-15, 4 ~18 and less accurate
   output: {stdout: Discard}           # SwiftLM logs every full answer on stdout
   memory: {residentBytes: 7Gi}        # Qwen3.6-35B-A3B 4-bit (21.7 GB) peaked at 5.5 GB on a 16 GB Mac mini
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 300}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 2, failureThreshold: 300}
   readinessProbe:
     exec: {command: [llmkube-metal-agent, probe, chat, --port, "{port}", --model, "{servedModel}"]}
     periodSeconds: 60
@@ -1254,7 +1255,9 @@ these placeholders, whole or inside a longer argument:
 agent resolves the model only for a service whose MetalRuntime templates or
 `spec.extraArgs` use `{modelPath}` or `{modelDir}`.
 `env` is added to the environment of the engine, its exec handlers and its
-exec probes, as literal values but for `{serviceAccountTokenPath}`. An unknown placeholder or an invalid probe is
+exec probes. It is a list of Kubernetes `EnvVar`s, each a `name` and a
+`value`, with unique names; `valueFrom` is refused, and a value is literal but
+for `{serviceAccountTokenPath}`: `$(VAR_NAME)` is not expanded. An unknown placeholder or an invalid probe is
 refused when a service starts, with `RuntimeNotAvailable`.
 
 ### Where binaries come from
@@ -1304,9 +1307,11 @@ MetalRuntimes in their namespace and no write verbs.
 `startupProbe`, `readinessProbe` and `livenessProbe` are Kubernetes probes,
 with the kubelet's fields and defaults (`periodSeconds` 10, `timeoutSeconds`
 1, `successThreshold` 1, `failureThreshold` 3) and handlers `httpGet` (HTTP
-only, always to `127.0.0.1`; 200-399 passes), `tcpSocket` and `exec` (exit
-status 0 passes). A port that is unset, 0 or a name is the engine's port, or
-the daemon's. `grpc` is not supported.
+only, always to `127.0.0.1` over HTTP/1.1; 200-399 passes), `tcpSocket` and
+`exec` (exit status 0 passes). An `httpGet` or `tcpSocket` port is `engine`,
+the engine's port: the one the agent chooses for a binary, `daemon.port` for
+a daemon. A numbered port, another name and no port are refused. `grpc` and a
+probe's own `terminationGracePeriodSeconds` are not supported.
 
 - **Startup**: a service is served once its startup probe has passed and then
   its readiness probe has passed once. A startup probe that reaches its
@@ -1324,9 +1329,10 @@ A MetalRuntime that sets no probe gets a startup probe on `GET /health` every
 2s for up to 10 minutes and a readiness probe on the same path.
 
 `lifecycle.postStart` and `lifecycle.preStop` are Kubernetes lifecycle
-handlers: `exec`, `httpGet` (GET on `127.0.0.1`, the engine's or the daemon's
-port when it names none) and `sleep`. `tcpSocket`, which Kubernetes
-deprecated for lifecycle hooks, and `stopSignal` are refused. For a binary,
+handlers: `exec`, `httpGet` (GET on `127.0.0.1`, on port `engine`) and
+`sleep`, a wait of its `seconds`, cut short when the start or, for preStop,
+the grace period runs out. `tcpSocket`, which Kubernetes deprecated for
+lifecycle hooks, and `stopSignal` are refused. For a binary,
 postStart runs once the process has started, alongside the startup probe, as
 the kubelet runs it; a postStart that fails stops the engine and fails the
 start. preStop runs before SIGTERM. `terminationGracePeriodSeconds` (default
@@ -1351,7 +1357,7 @@ metadata: {name: laya, namespace: pi5}
 spec:
   args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}"]
   env:
-    MODELS_TOKEN_FILE: "{serviceAccountTokenPath}"
+    - {name: MODELS_TOKEN_FILE, value: "{serviceAccountTokenPath}"}
   serviceAccountToken:
     audience: models.example.com      # what the recipient checks in aud; required
     expirationSeconds: 3600           # 3600 when unset; at least 600
@@ -1450,7 +1456,7 @@ curl -H "Authorization: Bearer $(cat "$MODELS_TOKEN_FILE")" \
   reader sees one whole token. Under `spec.executor: podman` the token
   directory is mounted read-only at `/run/llmkube/serviceaccount`, the token
   is at `/run/llmkube/serviceaccount/<path>`, and a renewal shows there at
-  once; `spec.volumes` may not mount there. The agent removes the token
+  once; `spec.volumeMounts` may not mount there. The agent removes the token
   directory when the engine stops.
 - **Shapes.** A binary or image engine, native or podman. A daemon gets no
   token: it serves every model loaded into it.

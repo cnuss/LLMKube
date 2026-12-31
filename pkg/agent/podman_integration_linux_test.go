@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/ociimage"
 )
@@ -128,7 +130,8 @@ func TestPodmanExecutor_RealPodman(t *testing.T) {
 
 	mr := imageMetalRuntime("busybox", "sh", "-c",
 		"touch /state/written && exec httpd -f -p {bindHost}:{port} -h {modelDir}")
-	mr.Spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: volumeRoot, ContainerPath: "/state"}}
+	mr.Spec.Volumes = []corev1.Volume{hostPathVolume("state", volumeRoot, corev1.HostPathDirectory)}
+	mr.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/state"}}
 	readiness := httpGetProbe("/health")
 	readiness.PeriodSeconds, readiness.FailureThreshold = 1, 30
 	rt := resolvedMetalRuntime{Name: mr.Name, Spec: mr.Spec, Probes: metalRuntimeProbes{Readiness: readiness},
