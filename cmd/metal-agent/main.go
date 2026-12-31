@@ -108,6 +108,7 @@ type AgentConfig struct {
 	DownloadFreeSpaceHeadroom string
 	ModelStoreCleanup         string
 	ModelStoreCleanupGrace    time.Duration
+	KeepAwake                 string
 	AllowUnsafeExtraArgs      bool
 	EnableExperimentalVZ      bool
 	EngineEnvPassthrough      string
@@ -489,6 +490,16 @@ func validateModelStoreCleanup(cfg *AgentConfig) error {
 		return fmt.Errorf("--model-store-cleanup-grace %s must not be negative", cfg.ModelStoreCleanupGrace)
 	}
 	return nil
+}
+
+// validateKeepAwake checks --keep-awake.
+func validateKeepAwake(cfg *AgentConfig) error {
+	switch cfg.KeepAwake {
+	case metalnode.KeepAwakeServing, metalnode.KeepAwakeAlways, metalnode.KeepAwakeNever:
+		return nil
+	}
+	return fmt.Errorf("--keep-awake %q must be %s, %s or %s", cfg.KeepAwake,
+		metalnode.KeepAwakeServing, metalnode.KeepAwakeAlways, metalnode.KeepAwakeNever)
 }
 
 // configureMemoryWatchdog sets agentCfg's memory watchdog and engine memory
@@ -969,6 +980,10 @@ func main() {
 	flag.DurationVar(&cfg.ModelStoreCleanupGrace, "model-store-cleanup-grace", agent.DefaultModelStoreCleanupGrace,
 		"How long a download must stay unreferenced before --model-store-cleanup acts on it. An agent restart "+
 			"starts the period again.")
+	flag.StringVar(&cfg.KeepAwake, "keep-awake", metalnode.KeepAwakeServing,
+		"When to hold a macOS power assertion that keeps the Mac out of system sleep: serving (while an engine "+
+			"runs, starts or is owed a restart), always (while the agent runs) or never. macOS only; the system "+
+			"may still sleep on battery, on lid close or when asked to.")
 	flag.BoolVar(&cfg.EnableExperimentalVZ, "enable-experimental-vz", false,
 		"Run InferenceServices with spec.executor vz in a Linux VM with the Mac's Metal GPU (experimental; "+
 			"Apple silicon, macOS 27 or later). Off, they are refused.")
@@ -1070,6 +1085,7 @@ func main() {
 		"hostIP", hostIP,
 		"logLevel", cfg.LogLevel,
 		"engineEnvPassthrough", engineEnvPassthrough,
+		"keepAwake", cfg.KeepAwake,
 	)
 
 	caps, err := checkHostPlatform(logger)
@@ -1084,13 +1100,13 @@ func main() {
 		logger.Errorw("invalid download limit", "error", err)
 		os.Exit(1)
 	}
-	if err := validateModelStoreCleanup(cfg); err != nil {
-		logger.Errorw("invalid model store cleanup setting", "error", err)
-		os.Exit(1)
-	}
-	if err := validateMemoryPreemption(cfg); err != nil {
-		logger.Errorw("invalid memory preemption setting", "error", err)
-		os.Exit(1)
+	for _, validateFlags := range []func(*AgentConfig) error{
+		validateModelStoreCleanup, validateMemoryPreemption, validateKeepAwake,
+	} {
+		if err := validateFlags(cfg); err != nil {
+			logger.Errorw("invalid flag", "error", err)
+			os.Exit(1)
+		}
 	}
 	logger.Infow("model download cap", "maxDownloadBytes", maxDownloadBytes,
 		"downloadFreeSpaceHeadroom", downloadFreeSpaceHeadroom)
@@ -1207,6 +1223,7 @@ func main() {
 		DownloadFreeSpaceHeadroom: downloadFreeSpaceHeadroom,
 		ModelStoreCleanup:         cfg.ModelStoreCleanup,
 		ModelStoreCleanupGrace:    cfg.ModelStoreCleanupGrace,
+		KeepAwake:                 cfg.KeepAwake,
 		AllowUnsafeExtraArgs:      cfg.AllowUnsafeExtraArgs,
 		EnableExperimentalVZ:      cfg.EnableExperimentalVZ,
 		EngineEnvPassthrough:      engineEnvPassthrough,

@@ -671,7 +671,7 @@ func TestMetalNodeReportFactsClearedWithoutAValidReport(t *testing.T) {
 		t.Helper()
 		st := f.get("mac-facts").Status
 		has := st.AgentVersion != "" || st.Capacity != nil || st.IngressSPKI != "" || st.IngressPort != 0 ||
-			len(st.ServableMetalRuntimes) != 0
+			len(st.ServableMetalRuntimes) != 0 || st.KeepAwake != "" || st.SleepPrevented
 		full := st.AgentVersion == "0.11.0" && st.Capacity != nil && st.IngressSPKI == testIngressPin && st.IngressPort == 9443
 		if present && !full {
 			t.Errorf("%s: version %q capacity %+v pin %q port %d, want the report's facts", step, st.AgentVersion, st.Capacity, st.IngressSPKI, st.IngressPort)
