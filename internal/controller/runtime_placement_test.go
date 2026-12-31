@@ -139,6 +139,16 @@ func TestQuotaWebhookRejectsMetalOnlyRuntimeOffMetal(t *testing.T) {
 		}
 	})
 
+	t.Run("a MetalRuntime name on a CUDA Model is denied", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(ns, placementModel("gpu-model", "cuda")).Build()
+		v := &InferenceServiceQuotaValidator{Client: c}
+		_, err := v.ValidateCreate(ctx, placementISvc("svc", "gpu-model", "strata"))
+		if err == nil || !strings.Contains(err.Error(), "names a MetalRuntime") {
+			t.Fatalf("denial must say the runtime names a MetalRuntime, got: %v", err)
+		}
+	})
+
 	t.Run("mlx-server on a Metal Model is admitted", func(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(ns, placementModel("mac-model", "metal")).Build()
@@ -382,5 +392,48 @@ func TestLocalBackendServedModel_MetalRuntime(t *testing.T) {
 	}
 	if got := r.localBackendServedModel(ctx, testBuilderNs, placementISvc("gone-svc", "glimmer", "deleted")); got != "glimmer" {
 		t.Errorf("served model of a missing MetalRuntime = %q, want the modelRef", got)
+	}
+}
+
+// MetalRuntime has no in-cluster backend, so off Metal the reconciler renders
+// no Deployment and fails the service with a status that names the runtime
+// and the MetalRuntime.
+func TestReconcileDeploymentRefusesMetalRuntimeOffMetal(t *testing.T) {
+	ctx := context.Background()
+	scheme := builderTestScheme(t)
+	model := placementModel("gpu-model", "cuda")
+	isvc := placementISvc("strata-on-gpu", "gpu-model", "strata")
+
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(model, isvc).
+		WithStatusSubresource(&inferencev1alpha1.InferenceService{}).
+		Build()
+	r := &InferenceServiceReconciler{Client: c, Scheme: scheme, InitContainerImage: "docker.io/curlimages/curl:8.18.0"}
+
+	cache := resolveEffectiveModelCache(isvc, model)
+	dep, _, _, result, err := r.reconcileDeployment(ctx, isvc, cache, model, nil, nil, 1, true, false,
+		r.runtimeCachePlan(isvc, model, cache, resolveBackend(isvc)))
+	if err != nil {
+		t.Fatalf("reconcileDeployment() error = %v", err)
+	}
+	if dep != nil || result == nil {
+		t.Fatalf("reconcileDeployment() must stop with a result and no Deployment, got dep=%v result=%v",
+			dep != nil, result)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Name: isvc.Name, Namespace: testBuilderNs}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("no Deployment may be created for a MetalRuntime off Metal, Get err = %v", err)
+	}
+
+	stored := &inferencev1alpha1.InferenceService{}
+	if err := c.Get(ctx, types.NamespacedName{Name: isvc.Name, Namespace: testBuilderNs}, stored); err != nil {
+		t.Fatalf("get InferenceService: %v", err)
+	}
+	if stored.Status.Phase != PhaseFailed {
+		t.Errorf("status.phase = %q, want %q", stored.Status.Phase, PhaseFailed)
+	}
+	degraded := meta.FindStatusCondition(stored.Status.Conditions, ConditionDegraded)
+	if degraded == nil || !strings.Contains(degraded.Message, `spec.runtime "strata"`) ||
+		!strings.Contains(degraded.Message, "MetalRuntime") {
+		t.Errorf("Degraded condition = %+v, want a message naming the runtime and the MetalRuntime", degraded)
 	}
 }

@@ -75,8 +75,8 @@ const inferenceServiceCRDPath = "../../config/crd/bases/inference.llmkube.dev_in
 // the generated CRD the API server actually enforces, not a Go copy of it.
 // #783 taught the agent to honor spec.runtime but left the CRD untouched, so
 // both halves of #525 were dead on arrival and every unit test stayed green:
-//   - every Metal runtime the agent registers must be in the spec.runtime enum,
-//     or the API server rejects it ("Unsupported value: \"mlx-server\"");
+//   - every Metal runtime the agent registers, and a MetalRuntime name, must
+//     match the spec.runtime pattern, or the API server rejects it;
 //   - spec.runtime must carry no schema default, or the API server stamps a
 //     value on every CR and resolveRuntime never reaches the --runtime flag.
 func TestCRDRuntimeContract(t *testing.T) {

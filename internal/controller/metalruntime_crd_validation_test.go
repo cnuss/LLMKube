@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
@@ -312,6 +313,13 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 	}
 })
 
+// runtimesTheEnumAccepted is the spec.runtime enum the DNS-label pattern
+// replaced, copied literally so a narrowed pattern fails here.
+var runtimesTheEnumAccepted = []string{
+	"llamacpp", "llamacpp-router", "personaplex", "vllm", "tgi", "sglang", "radiance", "generic",
+	"mlx-server", "omlx", "vllm-swift", "ollama", "tensorfold", "dluth",
+}
+
 var _ = Describe("InferenceService spec.runtime naming a MetalRuntime", func() {
 	ctx := context.Background()
 
@@ -320,6 +328,26 @@ var _ = Describe("InferenceService spec.runtime naming a MetalRuntime", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 			Spec:       inferencev1alpha1.InferenceServiceSpec{ModelRef: "runtime-pattern-model", Runtime: runtime},
 		}
+	}
+
+	// An object stored under the enum is updated under the pattern, so an
+	// update that leaves spec.runtime alone must still be admitted.
+	for _, runtime := range runtimesTheEnumAccepted {
+		It("keeps the runtime "+runtime+" valid on create and on update", func() {
+			isvc := newRuntimeISvc("rt-"+runtime, runtime)
+			if runtime == RuntimeRadiance {
+				isvc.Spec.Image = "example.com/radiance:1"
+			}
+			Expect(k8sClient.Create(ctx, isvc)).To(Succeed())
+			replicas := int32(2)
+			isvc.Spec.Replicas = &replicas
+			Expect(k8sClient.Update(ctx, isvc)).To(Succeed())
+
+			stored := &inferencev1alpha1.InferenceService{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: isvc.Name, Namespace: "default"}, stored)).To(Succeed())
+			Expect(stored.Spec.Runtime).To(Equal(runtime))
+			Expect(k8sClient.Delete(ctx, isvc)).To(Succeed())
+		})
 	}
 
 	for _, runtime := range inferencev1alpha1.BuiltInRuntimes {

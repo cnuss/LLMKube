@@ -151,7 +151,7 @@ const (
 // (#525). They have no in-cluster backend, so the controller refuses them on
 // a Model whose hardware.accelerator is not "metal". Shared here because the
 // metal-agent keys its executors on the same strings and pkg/agent cannot
-// import internal/controller. The values are CRD-visible (spec.runtime enum)
+// import internal/controller. The values are CRD-visible (spec.runtime values)
 // and must not change without an API bump.
 const (
 	RuntimeMLXServer  = "mlx-server"
