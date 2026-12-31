@@ -295,5 +295,5 @@ default).
   beside the native engines' logs.
 
 The VM's GPU device is a Go port of
-[metal-virtio](https://github.com/Defilan/metal-virtio) (Apache-2.0); its
+[metal-virtio](https://github.com/defilantech/metal-virtio) (Apache-2.0); its
 notice is in `internal/vz/NOTICE`.
