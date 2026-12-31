@@ -296,6 +296,113 @@ curl http://laya-router-router-proxy.pi5.svc.cluster.local:8080/v1/systemone \
   serves laya-hailo10h.
 - It answers one request at a time: a request waits behind the one before it.
 
+## Serve laya with the podman executor
+
+The laya image, `ghcr.io/cnuss/laya`, has a `linux/arm64` entry built on
+`debian:trixie-slim` that runs laya on the Hailo-10H. Under
+[`spec.executor: podman`](/docs/guides/linux-host-agent#container-engines-podman)
+the agent runs it as a rootless podman container, with the Hailo device and
+the host's HailoRT library given to it through a CDI spec, so the image
+carries no HailoRT of its own and the library always matches the host's
+driver. Install podman (`sudo apt install podman` on Debian 13) and check
+`podman info` as the agent's user.
+
+**The CDI spec.** Write it as root to `/etc/cdi/hailo.yaml` (or
+`/run/cdi/hailo.yaml`, which podman also reads, and which a tmpfs `/run`
+loses at reboot):
+
+```yaml
+cdiVersion: "0.6.0"
+kind: hailo.ai/hailo10h
+devices:
+  - name: "0"
+    containerEdits:
+      deviceNodes:
+        - path: /dev/h1x-0
+          permissions: rw
+      mounts:
+        - hostPath: /usr/lib/libhailort.so.5.5.0
+          containerPath: /usr/lib/hailort/libhailort.so.5.5.0
+          options: [ro, nosuid, nodev, bind]
+      env:
+        - LD_LIBRARY_PATH=/usr/lib/hailort
+```
+
+- **Only what must match the host.** The spec brings the device node and
+  `libhailort.so.5.5.0`, nothing else. The image's C library, loader,
+  libstdc++, libgcc_s, libusb, libudev and libcap stay the image's own:
+  mounted over them, the host's copies can break the image.
+- **The device node.** A rootless container gets the host's node itself,
+  with its host mode, so `/dev/h1x-0` must be readable and writable by the
+  agent's user, as the Hailo driver's udev rule makes it (mode `0666`).
+- **The library path.** `hostPath` is where HailoRT's package installs the
+  library; `ldconfig -p | grep hailort` shows it. A file bind-mounted into
+  an image is not in the image's `ld.so.cache`, so the loader does not find
+  it under the multiarch directory (`/usr/lib/aarch64-linux-gnu`), which only
+  the cache lists. `LD_LIBRARY_PATH`, which the loader reads before the cache,
+  finds it with no hook program on the host; the NVIDIA toolkit runs an
+  `update-ldcache` hook for the same reason. The library's soname is
+  `libhailort.so.5.5.0` (`readelf -d` shows it), so one file is enough; mount
+  it again under any shorter soname a later HailoRT has.
+
+**The MetalRuntime, Model and InferenceService**, in the agent's namespace:
+
+```yaml
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: MetalRuntime
+metadata: {name: laya-hailo10h, namespace: pi5}
+spec:
+  args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}"]
+  devices: [hailo.ai/hailo10h=0]
+  env: {HOME: /tmp}
+  volumes:
+    - {hostPath: /home/pi/.local/share/laya, containerPath: /tmp/.local/share/laya}
+  routes:
+    - {method: POST, path: /v1/systemone}
+  memory: {residentBytes: 1536Mi}
+  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 60}
+  readinessProbe: {httpGet: {path: /health}}
+---
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: Model
+metadata: {name: laya-hailo10h, namespace: pi5}
+spec:
+  source: https://huggingface.co/cnuss/laya-hailo10h/resolve/1b96db11c2b9600c8a4c5ec574011b29700bd964/laya-hailo10h.safetensors
+  sha256: 66eb06e286059274c3886ca7aabad802b76af22af9896c53f14ecc27c50fbf09
+  format: safetensors
+  hardware: {accelerator: metal}
+---
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: InferenceService
+metadata: {name: laya-hailo10h, namespace: pi5}
+spec:
+  modelRef: laya-hailo10h
+  runtime: laya-hailo10h
+  executor: podman
+  image: ghcr.io/cnuss/laya:0.10.2-52895162008@sha256:ee5cfc10a1c7d7b2f7dd6ac7bb869731ba2613d8fd90d145a7386a31811a5a0d
+```
+
+- **A writable home.** The container's root is read-only and HailoRT writes
+  its log and `~/.hailo` under `$HOME` (it only warns when it cannot), so
+  `env` points `HOME` at the container's tmpfs `/tmp`.
+- **laya's history.** laya keeps its history, which holds the labels, under
+  `$HOME/.local/share/laya`. The volume mounts the host's
+  `/home/pi/.local/share/laya` there, so it survives restarts and stays where
+  laya kept it as a host process. Start the agent with
+  `--allowed-volume-roots /home/pi/.local/share/laya` (with `llmkube metal
+  join`, `--agent-arg=--allowed-volume-roots=/home/pi/.local/share/laya`), or
+  the start is refused with `VolumeNotAllowed`.
+- **Inside the container**, the image's entrypoint runs with
+  `--model /models/<model file> --host 127.0.0.1 --port <port>` on the host's
+  network, as the agent's user; the cluster reaches it
+  through the InferenceService's Service and a ModelRouter exactly as
+  [above](#serve-laya-hailo10h-with-a-metalruntime).
+- **One holder of the device.** The agent stops and removes the previous
+  container, and waits until podman no longer lists it, before it starts a
+  new one, so a restart never finds the Hailo-10H busy with the old engine.
+  hailo-ollama still claims the device on its own: keep it stopped on a host
+  that serves laya.
+
 ## Raspberry Pi 5 with an AI HAT+ 2
 
 The AI HAT+ 2 is a Hailo-10H with 8 GB of its own memory on the Pi 5's PCIe
