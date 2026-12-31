@@ -31,6 +31,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"golang.org/x/sys/unix"
 	corev1 "k8s.io/api/core/v1"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
@@ -86,7 +87,8 @@ func engineContainerName(namespace, service string) string {
 	return "llmkube-" + namespace + "-" + service
 }
 
-// containerVolume is a MetalRuntime volume with its host path resolved.
+// containerVolume is a MetalRuntime volumeMount with its volume's hostPath
+// resolved.
 type containerVolume struct {
 	HostPath      string
 	ContainerPath string
@@ -117,24 +119,172 @@ func (e *VolumeNotAllowedError) Error() string {
 		e.MetalRuntime, e.HostPath, e.Resolved, roots)
 }
 
-// resolveContainerVolumes resolves rt's spec.volumes, symlinks followed, and
-// refuses one whose hostPath is not inside roots with a
-// *VolumeNotAllowedError.
-func resolveContainerVolumes(rt *resolvedMetalRuntime, roots policy.Roots, home string) ([]containerVolume, error) {
-	volumes := make([]containerVolume, 0, len(rt.Spec.Volumes))
+// VolumeNotAvailableError is a MetalRuntime volume whose hostPath fails the
+// check its hostPath.type asks for, or that a writable volumeMount cannot
+// write to. The engine does not start without it.
+type VolumeNotAvailableError struct {
+	MetalRuntime string
+	Volume       string
+	HostPath     string
+	// Problem says what is wrong with HostPath, for example "does not
+	// exist, and hostPath.type Directory needs a directory".
+	Problem string
+}
+
+func (e *VolumeNotAvailableError) Error() string {
+	return fmt.Sprintf("MetalRuntime %q spec.volumes %s hostPath %s %s; the engine does not start without it",
+		e.MetalRuntime, e.Volume, e.HostPath, e.Problem)
+}
+
+// hostPathDirectoryMode and hostPathFileMode are the modes the kubelet
+// creates a missing DirectoryOrCreate directory and FileOrCreate file with.
+const (
+	hostPathDirectoryMode os.FileMode = 0o755
+	hostPathFileMode      os.FileMode = 0o644
+)
+
+// resolveContainerVolumes resolves rt's spec.volumes, symlinks followed,
+// checks each as its hostPath.type asks, and returns spec.volumeMounts as the
+// container mounts them. A hostPath outside roots is a
+// *VolumeNotAllowedError; one that fails its check, or that a writable mount
+// cannot write to, a *VolumeNotAvailableError. With createMissing a missing
+// DirectoryOrCreate directory or FileOrCreate file is created, as the kubelet
+// creates it; without, it passes, for the start to create it.
+func resolveContainerVolumes(rt *resolvedMetalRuntime, roots policy.Roots, home string,
+	createMissing bool) ([]containerVolume, error) {
+	hostPaths := make(map[string]string, len(rt.Spec.Volumes))
 	for _, v := range rt.Spec.Volumes {
-		resolved, err := policy.ResolvePath(v.HostPath, "/", home)
+		if v.HostPath == nil {
+			return nil, &VolumeNotAvailableError{MetalRuntime: rt.Name, Volume: v.Name,
+				Problem: "is not set: hostPath is a MetalRuntime volume's only source"}
+		}
+		resolved, err := policy.ResolvePath(v.HostPath.Path, "/", home)
 		if err != nil {
-			return nil, &VolumeNotAllowedError{MetalRuntime: rt.Name, HostPath: v.HostPath, Err: err}
+			return nil, &VolumeNotAllowedError{MetalRuntime: rt.Name, HostPath: v.HostPath.Path, Err: err}
 		}
 		if !roots.Contains(resolved) || strings.Contains(resolved, ",") {
-			return nil, &VolumeNotAllowedError{MetalRuntime: rt.Name, HostPath: v.HostPath, Resolved: resolved,
+			return nil, &VolumeNotAllowedError{MetalRuntime: rt.Name, HostPath: v.HostPath.Path, Resolved: resolved,
 				Roots: roots.Dirs()}
 		}
-		volumes = append(volumes, containerVolume{HostPath: resolved, ContainerPath: v.ContainerPath,
-			ReadOnly: v.ReadOnly})
+		pathType := corev1.HostPathUnset
+		if v.HostPath.Type != nil {
+			pathType = *v.HostPath.Type
+		}
+		if problem := checkHostPathType(resolved, pathType, createMissing); problem != "" {
+			return nil, &VolumeNotAvailableError{MetalRuntime: rt.Name, Volume: v.Name, HostPath: v.HostPath.Path,
+				Problem: problem}
+		}
+		hostPaths[v.Name] = resolved
+	}
+	volumes := make([]containerVolume, 0, len(rt.Spec.VolumeMounts))
+	for _, m := range rt.Spec.VolumeMounts {
+		resolved, ok := hostPaths[m.Name]
+		if !ok {
+			return nil, fmt.Errorf("MetalRuntime %q spec.volumeMounts %s names no volume of spec.volumes",
+				rt.Name, m.MountPath)
+		}
+		if !m.ReadOnly {
+			if problem := hostPathWritableProblem(resolved); problem != "" {
+				return nil, &VolumeNotAvailableError{MetalRuntime: rt.Name, Volume: m.Name, HostPath: resolved,
+					Problem: problem + ", and spec.volumeMounts mounts it writable at " + m.MountPath}
+			}
+		}
+		volumes = append(volumes, containerVolume{HostPath: resolved, ContainerPath: m.MountPath,
+			ReadOnly: m.ReadOnly})
 	}
 	return volumes, nil
+}
+
+// checkHostPathType returns what keeps hostPath from passing the check
+// pathType asks for, as the kubelet checks a hostPath volume, or "". With
+// createMissing a missing DirectoryOrCreate or FileOrCreate path is created;
+// without, it passes.
+func checkHostPathType(hostPath string, pathType corev1.HostPathType, createMissing bool) string {
+	if pathType == corev1.HostPathUnset {
+		return ""
+	}
+	info, err := os.Stat(hostPath)
+	if errors.Is(err, os.ErrNotExist) {
+		switch pathType {
+		case corev1.HostPathDirectoryOrCreate:
+			if !createMissing {
+				return ""
+			}
+			if err := os.MkdirAll(hostPath, hostPathDirectoryMode); err != nil {
+				return fmt.Sprintf("does not exist and cannot be created as hostPath.type %s asks: %v", pathType, err)
+			}
+			return ""
+		case corev1.HostPathFileOrCreate:
+			if !createMissing {
+				return ""
+			}
+			file, err := os.OpenFile(hostPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, hostPathFileMode)
+			if err != nil {
+				return fmt.Sprintf("does not exist and cannot be created as hostPath.type %s asks: %v", pathType, err)
+			}
+			if err := file.Close(); err != nil {
+				return fmt.Sprintf("was created as hostPath.type %s asks, and closing it failed: %v", pathType, err)
+			}
+			return ""
+		}
+		return fmt.Sprintf("does not exist, and hostPath.type %s needs one", pathType)
+	}
+	if err != nil {
+		return fmt.Sprintf("cannot be checked as hostPath.type %s asks: %v", pathType, err)
+	}
+	mode := info.Mode()
+	var matches bool
+	switch pathType {
+	case corev1.HostPathDirectory, corev1.HostPathDirectoryOrCreate:
+		matches = mode.IsDir()
+	case corev1.HostPathFile, corev1.HostPathFileOrCreate:
+		matches = mode.IsRegular()
+	case corev1.HostPathSocket:
+		matches = mode&os.ModeSocket != 0
+	case corev1.HostPathCharDev:
+		matches = mode&os.ModeDevice != 0 && mode&os.ModeCharDevice != 0
+	case corev1.HostPathBlockDev:
+		matches = mode&os.ModeDevice != 0 && mode&os.ModeCharDevice == 0
+	default:
+		return fmt.Sprintf("has hostPath.type %s, which the agent does not check", pathType)
+	}
+	if !matches {
+		return fmt.Sprintf("is a %s, and hostPath.type %s needs another kind", hostPathKind(mode), pathType)
+	}
+	return ""
+}
+
+// hostPathWritableProblem returns why the agent's user, which the engine's
+// container runs as, cannot write to the existing hostPath, or "". A missing
+// hostPath is left to the mount, as an unset hostPath.type leaves it.
+func hostPathWritableProblem(hostPath string) string {
+	err := unix.Access(hostPath, unix.W_OK)
+	switch {
+	case err == nil, errors.Is(err, unix.ENOENT):
+		return ""
+	case errors.Is(err, unix.EROFS):
+		return "is on a read-only filesystem"
+	}
+	return fmt.Sprintf("is not writable by the agent's user (uid %d): %v", os.Getuid(), err)
+}
+
+// hostPathKind names the kind of file mode is, as a refusal says it.
+func hostPathKind(mode os.FileMode) string {
+	switch {
+	case mode.IsDir():
+		return "directory"
+	case mode.IsRegular():
+		return "regular file"
+	case mode&os.ModeSocket != 0:
+		return "socket"
+	case mode&os.ModeCharDevice != 0:
+		return "character device"
+	case mode&os.ModeDevice != 0:
+		return "block device"
+	case mode&os.ModeNamedPipe != 0:
+		return "named pipe"
+	}
+	return "file of mode " + mode.String()
 }
 
 // containerRunSpec is what podmanRunArgs starts one engine container with.
@@ -334,7 +484,7 @@ func (e *MetalRuntimeExecutor) startContainer(ctx context.Context, config Execut
 	if err != nil {
 		return nil, err
 	}
-	volumes, err := resolveContainerVolumes(rt, e.volumeRoots, e.home)
+	volumes, err := resolveContainerVolumes(rt, e.volumeRoots, e.home, true)
 	if err != nil {
 		return nil, err
 	}

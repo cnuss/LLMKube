@@ -54,6 +54,13 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 	tcpSocketOnEnginePort := func() *corev1.TCPSocketAction {
 		return &corev1.TCPSocketAction{Port: enginePort}
 	}
+	hostPathVolume := func(name, hostPath string, pathType corev1.HostPathType) corev1.Volume {
+		source := &corev1.HostPathVolumeSource{Path: hostPath}
+		if pathType != corev1.HostPathUnset {
+			source.Type = &pathType
+		}
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{HostPath: source}}
+	}
 	execHandler := func(command ...string) *corev1.LifecycleHandler {
 		return &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: command}}
 	}
@@ -134,17 +141,27 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
 	})
 
-	It("admits podman, CDI devices and volumes", func() {
+	It("admits podman, CDI devices, hostPath volumes and their mounts", func() {
 		spec := binarySpec()
 		spec.Executors = []string{inferencev1alpha1.ExecutorPodman}
 		spec.Devices = []string{"vendor.example/accelerator=0", "vendor.example/accelerator=all"}
-		spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
-			{HostPath: "/srv/engine/state", ContainerPath: "/var/lib/engine"},
-			{HostPath: "/srv/engine/config", ContainerPath: "/etc/engine", ReadOnly: true},
+		spec.Volumes = []corev1.Volume{
+			hostPathVolume("state", "/srv/engine/state", corev1.HostPathDirectory),
+			hostPathVolume("config", "/srv/engine/config", corev1.HostPathUnset),
+			hostPathVolume("cache", "/srv/engine/cache", corev1.HostPathDirectoryOrCreate),
+		}
+		none := corev1.MountPropagationNone
+		disabled := corev1.RecursiveReadOnlyDisabled
+		spec.VolumeMounts = []corev1.VolumeMount{
+			{Name: "state", MountPath: "/var/lib/engine"},
+			{Name: "config", MountPath: "/etc/engine", ReadOnly: true, MountPropagation: &none,
+				RecursiveReadOnly: &disabled},
+			{Name: "cache", MountPath: "/var/cache/engine"},
 		}
 		mr := newMetalRuntime("with-podman", spec)
 		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
 		Expect(mr.Spec.Devices).To(HaveLen(2))
+		Expect(mr.Spec.VolumeMounts).To(HaveLen(3))
 		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
 	})
 
@@ -159,19 +176,87 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		})
 	}
 
-	for _, volume := range []inferencev1alpha1.MetalRuntimeVolume{
-		{HostPath: "relative/dir", ContainerPath: "/data"},
-		{HostPath: "/srv/a,b", ContainerPath: "/data"},
-		{HostPath: "/srv/../etc", ContainerPath: "/data"},
-		{HostPath: "/srv/data", ContainerPath: "/models"},
-		{HostPath: "/srv/data", ContainerPath: "/models/extra"},
+	for _, tc := range []struct {
+		desc   string
+		name   string
+		mutate func(*inferencev1alpha1.MetalRuntimeSpec)
+		want   string
+	}{
+		{"an emptyDir volume", "volume-emptydir", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+		}, "a MetalRuntime volume's only source is hostPath"},
+		{"a secret volume", "volume-secret", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: "hf"}}}}
+		}, "a MetalRuntime volume's only source is hostPath"},
+		{"a hostPath volume with a second source", "volume-two-sources", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			v := hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)
+			v.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "x"}}
+			s.Volumes = []corev1.Volume{v}
+		}, "a MetalRuntime volume's only source is hostPath"},
+		{"two volumes with one name", "volume-name-twice", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/a", corev1.HostPathUnset),
+				hostPathVolume("state", "/srv/b", corev1.HostPathUnset)}
+		}, "spec.volumes[1]: Duplicate value"},
+		{"a relative hostPath", "volume-relative", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "relative/dir", corev1.HostPathUnset)}
+		}, "hostPath.path must be an absolute, canonical path"},
+		{"a hostPath with a comma", "volume-comma", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/a,b", corev1.HostPathUnset)}
+		}, "hostPath.path must be an absolute, canonical path"},
+		{"a hostPath with a .. segment", "volume-dotdot", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/../etc", corev1.HostPathUnset)}
+		}, "hostPath.path must be an absolute, canonical path"},
+		{"an unknown hostPath type", "volume-type", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathType("Pipe"))}
+		}, "hostPath.type must be unset, Directory"},
+		{"a mount at /models", "mount-models", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/models"}}
+		}, "mountPath must not be /models or under it"},
+		{"a mount under /models", "mount-models-under", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/models/extra"}}
+		}, "mountPath must not be /models or under it"},
+		{"a mount at /", "mount-root", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/"}}
+		}, "mountPath must be an absolute, canonical path other than /"},
+		{"a relative mount path", "mount-relative", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "var/lib/engine"}}
+		}, "mountPath must be an absolute, canonical path other than /"},
+		{"two mounts at one path", "mount-twice", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/data"}, {Name: "state", MountPath: "/data"}}
+		}, "spec.volumeMounts[1]: Duplicate value"},
+		{"a mount with a subPath", "mount-subpath", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/data", SubPath: "labels"}}
+		}, "subPath and subPathExpr are not supported"},
+		{"a mount with a subPathExpr", "mount-subpathexpr", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/data", SubPathExpr: "$(NAME)"}}
+		}, "subPath and subPathExpr are not supported"},
+		{"a bidirectional mount", "mount-propagation", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			propagation := corev1.MountPropagationBidirectional
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/data", MountPropagation: &propagation}}
+		}, "mountPropagation must be None or unset"},
+		{"a recursive read-only mount", "mount-rro", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			recursive := corev1.RecursiveReadOnlyEnabled
+			s.Volumes = []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/data", ReadOnly: true,
+				RecursiveReadOnly: &recursive}}
+		}, "recursiveReadOnly must be Disabled or unset"},
 	} {
-		It("rejects the volume "+volume.HostPath+" at "+volume.ContainerPath, func() {
+		It("rejects "+tc.desc, func() {
 			spec := binarySpec()
-			spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{volume}
-			err := k8sClient.Create(ctx, newMetalRuntime("bad-volume", spec))
+			tc.mutate(&spec)
+			err := k8sClient.Create(ctx, newMetalRuntime(tc.name, spec))
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("spec.volumes"))
+			Expect(err.Error()).To(ContainSubstring(tc.want))
 		})
 	}
 
@@ -617,13 +702,13 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		}, "user is not supported"},
 		{"a volume at the token's directory", "token-volume", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token"}
-			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
-				{HostPath: "/srv/engine", ContainerPath: "/run/llmkube/serviceaccount"}}
+			s.Volumes = []corev1.Volume{hostPathVolume("engine", "/srv/engine", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "engine", MountPath: "/run/llmkube/serviceaccount"}}
 		}, "where the agent mounts the serviceAccountToken"},
 		{"a volume under the token's directory", "token-volume-under", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token"}
-			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
-				{HostPath: "/srv/engine", ContainerPath: "/run/llmkube/serviceaccount/token"}}
+			s.Volumes = []corev1.Volume{hostPathVolume("engine", "/srv/engine", corev1.HostPathDirectory)}
+			s.VolumeMounts = []corev1.VolumeMount{{Name: "engine", MountPath: "/run/llmkube/serviceaccount/token"}}
 		}, "where the agent mounts the serviceAccountToken"},
 	} {
 		It("rejects "+tc.desc, func() {

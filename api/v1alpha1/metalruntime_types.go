@@ -36,8 +36,8 @@ import (
 // process, with args appended (or the image's Cmd when args is empty), in
 // place of binary. With spec.executor podman, on a Linux host, the agent runs
 // the same image entry as a rootless podman container on the host's network,
-// with the model's directory mounted read-only at /models, devices and
-// volumes added. A MetalRuntime that sets neither binary nor daemon serves
+// with the model's directory mounted read-only at /models, devices added and
+// volumeMounts mounted. A MetalRuntime that sets neither binary nor daemon serves
 // only InferenceServices that set spec.image.
 //
 // The argument template takes these placeholders, each replaced by the value
@@ -57,7 +57,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || (has(self.lifecycle) && has(self.lifecycle.postStart) && has(self.lifecycle.preStop))",message="a daemon needs lifecycle.postStart, which loads a model into it, and lifecycle.preStop, which unloads it"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.output)",message="output is where the agent sends the stdout and stderr of an engine it starts; the agent starts no daemon"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.serviceAccountToken)",message="serviceAccountToken is a token for each engine the agent starts; a daemon serves every model loaded into it, and the agent starts no daemon"
-// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccountToken) || !has(self.volumes) || self.volumes.all(v, v.containerPath != '/run/llmkube/serviceaccount' && !v.containerPath.startsWith('/run/llmkube/serviceaccount/'))",message="a volume's containerPath must not be /run/llmkube/serviceaccount or under it, where the agent mounts the serviceAccountToken"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccountToken) || !has(self.volumeMounts) || self.volumeMounts.all(m, m.mountPath != '/run/llmkube/serviceaccount' && !m.mountPath.startsWith('/run/llmkube/serviceaccount/'))",message="a volumeMount's mountPath must not be /run/llmkube/serviceaccount or under it, where the agent mounts the serviceAccountToken"
 type MetalRuntimeSpec struct {
 	// Binary is the engine's program: a bare name, looked up on the agent's
 	// $PATH with symlinks followed. A binary that resolves into a system
@@ -112,17 +112,50 @@ type MetalRuntimeSpec struct {
 	// +optional
 	Devices []string `json:"devices,omitempty"`
 
-	// Volumes are host directories mounted into the engine's container under
-	// spec.executor podman, for state the engine keeps across restarts. A
-	// hostPath must resolve, symlinks followed, inside one of the agent's
+	// Volumes are the host directories and files spec.volumeMounts mounts
+	// into the engine's container under spec.executor podman, for state the
+	// engine keeps across restarts, as a Pod's volumes are. name is a DNS
+	// label, which the agent checks. hostPath is the only source: an absolute, canonical path with no comma, which must
+	// resolve, symlinks followed, inside one of the agent's
 	// --allowed-volume-roots, or the start is refused with VolumeNotAllowed.
-	// The native executor ignores volumes: a host process reaches the
-	// host's directories itself.
-	// +kubebuilder:validation:MaxItems=16
+	// hostPath.type is checked before the engine starts, as the kubelet
+	// checks it: Directory and File must exist as one, Socket, CharDevice
+	// and BlockDevice too, DirectoryOrCreate creates a missing directory
+	// (mode 0755) and FileOrCreate a missing file (mode 0644), and unset
+	// checks nothing. A volume that fails its check, or that a writable
+	// mount cannot write to, refuses the start with VolumeNotAvailable. The
+	// native executor ignores volumes: a host process reaches the host's
+	// directories itself.
+	// +kubebuilder:validation:MaxItems=8
 	// +listType=map
-	// +listMapKey=containerPath
+	// +listMapKey=name
+	// +kubebuilder:validation:XValidation:rule="self.all(v, has(v.hostPath) && !has(v.emptyDir) && !has(v.gcePersistentDisk) && !has(v.awsElasticBlockStore) && !has(v.gitRepo) && !has(v.secret) && !has(v.nfs) && !has(v.iscsi) && !has(v.glusterfs) && !has(v.persistentVolumeClaim) && !has(v.rbd) && !has(v.flexVolume) && !has(v.cinder) && !has(v.cephfs) && !has(v.flocker) && !has(v.downwardAPI) && !has(v.fc) && !has(v.azureFile) && !has(v.configMap) && !has(v.vsphereVolume) && !has(v.quobyte) && !has(v.azureDisk) && !has(v.photonPersistentDisk) && !has(v.projected) && !has(v.portworxVolume) && !has(v.scaleIO) && !has(v.storageos) && !has(v.csi) && !has(v.ephemeral) && !has(v.image))",message="a MetalRuntime volume's only source is hostPath, a directory or file on the host"
+	// +kubebuilder:validation:XValidation:rule="self.all(v, !has(v.hostPath) || (v.hostPath.path.startsWith('/') && !v.hostPath.path.contains(',') && !v.hostPath.path.contains('//')))",message="hostPath.path must be an absolute, canonical path with no comma: no empty, '.' or '..' segment and no trailing slash"
+	// +kubebuilder:validation:XValidation:rule="self.all(v, !has(v.hostPath) || (!v.hostPath.path.contains('/./') && !v.hostPath.path.contains('/../') && (v.hostPath.path == '/' || !v.hostPath.path.endsWith('/'))))",message="hostPath.path must be an absolute, canonical path with no comma: no empty, '.' or '..' segment and no trailing slash"
+	// +kubebuilder:validation:XValidation:rule="self.all(v, !has(v.hostPath) || (!v.hostPath.path.endsWith('/.') && !v.hostPath.path.endsWith('/..')))",message="hostPath.path must be an absolute, canonical path with no comma: no empty, '.' or '..' segment and no trailing slash"
+	// +kubebuilder:validation:XValidation:rule="self.all(v, !has(v.hostPath) || !has(v.hostPath.type) || v.hostPath.type in ['', 'Directory', 'DirectoryOrCreate', 'File', 'FileOrCreate', 'Socket', 'CharDevice', 'BlockDevice'])",message="hostPath.type must be unset, Directory, DirectoryOrCreate, File, FileOrCreate, Socket, CharDevice or BlockDevice"
 	// +optional
-	Volumes []MetalRuntimeVolume `json:"volumes,omitempty"`
+	Volumes []corev1.Volume `json:"volumes,omitempty"`
+
+	// VolumeMounts mount spec.volumes into the engine's container under
+	// spec.executor podman, as a container's volumeMounts do: name is the
+	// name of one of spec.volumes, which the agent checks, mountPath is absolute, canonical, with no comma, and not / or
+	// /models and under it, where the agent mounts the model, and readOnly
+	// mounts it read-only. subPath, subPathExpr, a mountPropagation other
+	// than None and a recursiveReadOnly other than Disabled are not
+	// supported.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=map
+	// +listMapKey=mountPath
+	// +kubebuilder:validation:XValidation:rule="self.all(m, m.mountPath.startsWith('/') && !m.mountPath.contains(',') && !m.mountPath.contains('//'))",message="mountPath must be an absolute, canonical path other than / with no comma: no empty, '.' or '..' segment and no trailing slash"
+	// +kubebuilder:validation:XValidation:rule="self.all(m, !m.mountPath.contains('/./') && !m.mountPath.contains('/../') && !m.mountPath.endsWith('/'))",message="mountPath must be an absolute, canonical path other than / with no comma: no empty, '.' or '..' segment and no trailing slash"
+	// +kubebuilder:validation:XValidation:rule="self.all(m, !m.mountPath.endsWith('/.') && !m.mountPath.endsWith('/..'))",message="mountPath must be an absolute, canonical path other than / with no comma: no empty, '.' or '..' segment and no trailing slash"
+	// +kubebuilder:validation:XValidation:rule="self.all(m, m.mountPath != '/models' && !m.mountPath.startsWith('/models/'))",message="mountPath must not be /models or under it, where the agent mounts the model"
+	// +kubebuilder:validation:XValidation:rule="self.all(m, (!has(m.subPath) || m.subPath == '') && (!has(m.subPathExpr) || m.subPathExpr == ''))",message="subPath and subPathExpr are not supported for a MetalRuntime: mount the directory itself as a volume"
+	// +kubebuilder:validation:XValidation:rule="self.all(m, !has(m.mountPropagation) || m.mountPropagation == 'None')",message="mountPropagation must be None or unset: the agent mounts a volume with no propagation"
+	// +kubebuilder:validation:XValidation:rule="self.all(m, !has(m.recursiveReadOnly) || m.recursiveReadOnly == 'Disabled')",message="recursiveReadOnly must be Disabled or unset: readOnly mounts the volume read-only"
+	// +optional
+	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
 
 	// Daemon is a server the operator runs, which serves every model loaded
 	// into it. The agent starts no process for it: lifecycle.postStart loads
@@ -376,32 +409,6 @@ type MetalRuntimeRoute struct {
 	// +kubebuilder:validation:Pattern=`^(/[A-Za-z0-9._~-]+)+$`
 	// +required
 	Path string `json:"path"`
-}
-
-// MetalRuntimeVolume is a host directory mounted into an engine's
-// container.
-// +kubebuilder:validation:XValidation:rule="!self.hostPath.matches('(^|/)[.][.]?(/|$)') && !self.containerPath.matches('(^|/)[.][.]?(/|$)')",message="hostPath and containerPath must be canonical: no '.' or '..' segment"
-// +kubebuilder:validation:XValidation:rule="self.containerPath != '/models' && !self.containerPath.startsWith('/models/')",message="containerPath must not be /models or under it, where the agent mounts the model"
-type MetalRuntimeVolume struct {
-	// HostPath is the directory on the host: absolute, with no comma.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=4096
-	// +kubebuilder:validation:Pattern=`^/[^,]*$`
-	// +required
-	HostPath string `json:"hostPath"`
-
-	// ContainerPath is where the directory is mounted in the container:
-	// absolute, with no comma, and not /models or under it, where the agent
-	// mounts the model.
-	// +kubebuilder:validation:MinLength=2
-	// +kubebuilder:validation:MaxLength=4096
-	// +kubebuilder:validation:Pattern=`^/[^,]+$`
-	// +required
-	ContainerPath string `json:"containerPath"`
-
-	// ReadOnly mounts the directory read-only.
-	// +optional
-	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 // MetalRuntimeMemory is the memory charge of a MetalRuntime per

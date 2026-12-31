@@ -247,7 +247,7 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	if err := validateMetalRuntimeDevices(spec.Devices); err != nil {
 		return err
 	}
-	if err := validateMetalRuntimeVolumes(spec.Volumes); err != nil {
+	if err := validateMetalRuntimeVolumes(spec.Volumes, spec.VolumeMounts); err != nil {
 		return err
 	}
 	if err := validateMetalRuntimeServiceAccountToken(spec); err != nil {
@@ -365,31 +365,72 @@ func validateMetalRuntimeDevices(devices []string) error {
 	return nil
 }
 
-// validateMetalRuntimeVolumes refuses a spec.volumes the CRD would: a path
-// that is not absolute and canonical or holds a comma, a containerPath of
-// /models or under it, or a containerPath listed twice.
-func validateMetalRuntimeVolumes(volumes []inferencev1alpha1.MetalRuntimeVolume) error {
+// metalRuntimeHostPathTypes are the hostPath.type values the agent checks.
+var metalRuntimeHostPathTypes = []corev1.HostPathType{
+	corev1.HostPathUnset, corev1.HostPathDirectory, corev1.HostPathDirectoryOrCreate, corev1.HostPathFile,
+	corev1.HostPathFileOrCreate, corev1.HostPathSocket, corev1.HostPathCharDev, corev1.HostPathBlockDev,
+}
+
+// volumeNameRE matches a DNS label, the form of a volume's name.
+var volumeNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// validateMetalRuntimeVolumes refuses a spec.volumes and spec.volumeMounts
+// the CRD would: a volume whose name is not a DNS label or whose source is
+// not hostPath alone, a hostPath.path that is not absolute and canonical or
+// holds a comma, a hostPath.type the agent does not check, and a mount that
+// names no volume, whose mountPath is not absolute and canonical, holds a
+// comma or is / or /models and below, that sets subPath or subPathExpr, a
+// mountPropagation other than None or a recursiveReadOnly other than
+// Disabled; and a name or mountPath listed twice.
+func validateMetalRuntimeVolumes(volumes []corev1.Volume, mounts []corev1.VolumeMount) error {
 	for i, v := range volumes {
-		for _, p := range []struct{ field, value string }{
-			{"hostPath", v.HostPath}, {"containerPath", v.ContainerPath},
-		} {
-			if !path.IsAbs(p.value) || path.Clean(p.value) != p.value || strings.Contains(p.value, ",") {
-				return fmt.Errorf("spec.volumes[%d].%s %q must be an absolute, canonical path with no comma",
-					i, p.field, p.value)
-			}
+		field := fmt.Sprintf("spec.volumes[%d]", i)
+		if len(v.Name) > 63 || !volumeNameRE.MatchString(v.Name) {
+			return fmt.Errorf("%s.name %q must be a DNS label", field, v.Name)
 		}
-		if v.ContainerPath == "/" || v.ContainerPath == containerModelDir ||
-			strings.HasPrefix(v.ContainerPath, containerModelDir+"/") {
-			return fmt.Errorf("spec.volumes[%d].containerPath %q must not be / or %s and below, where the agent "+
-				"mounts the model", i, v.ContainerPath, containerModelDir)
+		if slices.ContainsFunc(volumes[:i], func(other corev1.Volume) bool { return other.Name == v.Name }) {
+			return fmt.Errorf("spec.volumes lists %s twice", v.Name)
 		}
-		if slices.ContainsFunc(volumes[:i], func(other inferencev1alpha1.MetalRuntimeVolume) bool {
-			return other.ContainerPath == v.ContainerPath
-		}) {
-			return fmt.Errorf("spec.volumes mounts two directories at %q", v.ContainerPath)
+		if v.HostPath == nil || (v.VolumeSource != corev1.VolumeSource{HostPath: v.HostPath}) {
+			return fmt.Errorf("%s %s: a MetalRuntime volume's only source is hostPath", field, v.Name)
+		}
+		if p := v.HostPath.Path; !isCanonicalBindMountPath(p) {
+			return fmt.Errorf("%s.hostPath.path %q must be an absolute, canonical path with no comma", field, p)
+		}
+		if t := v.HostPath.Type; t != nil && !slices.Contains(metalRuntimeHostPathTypes, *t) {
+			return fmt.Errorf("%s.hostPath.type %s is not one the agent checks", field, *t)
+		}
+	}
+	for i, m := range mounts {
+		field := fmt.Sprintf("spec.volumeMounts[%d]", i)
+		switch {
+		case !slices.ContainsFunc(volumes, func(v corev1.Volume) bool { return v.Name == m.Name }):
+			return fmt.Errorf("%s.name %q is the name of no volume of spec.volumes", field, m.Name)
+		case !isCanonicalBindMountPath(m.MountPath):
+			return fmt.Errorf("%s.mountPath %q must be an absolute, canonical path with no comma", field, m.MountPath)
+		case m.MountPath == "/" || m.MountPath == containerModelDir ||
+			strings.HasPrefix(m.MountPath, containerModelDir+"/"):
+			return fmt.Errorf("%s.mountPath %q must not be / or %s and below, where the agent mounts the model",
+				field, m.MountPath, containerModelDir)
+		case m.SubPath != "" || m.SubPathExpr != "":
+			return fmt.Errorf("%s sets subPath or subPathExpr, which a MetalRuntime does not support", field)
+		case m.MountPropagation != nil && *m.MountPropagation != corev1.MountPropagationNone:
+			return fmt.Errorf("%s.mountPropagation %s must be None or unset", field, *m.MountPropagation)
+		case m.RecursiveReadOnly != nil && *m.RecursiveReadOnly != corev1.RecursiveReadOnlyDisabled:
+			return fmt.Errorf("%s.recursiveReadOnly %s must be Disabled or unset", field, *m.RecursiveReadOnly)
+		case slices.ContainsFunc(mounts[:i], func(other corev1.VolumeMount) bool {
+			return other.MountPath == m.MountPath
+		}):
+			return fmt.Errorf("spec.volumeMounts mounts two volumes at %q", m.MountPath)
 		}
 	}
 	return nil
+}
+
+// isCanonicalBindMountPath reports whether p is an absolute, canonical path with
+// no comma, which a podman bind mount cannot carry.
+func isCanonicalBindMountPath(p string) bool {
+	return path.IsAbs(p) && path.Clean(p) == p && !strings.Contains(p, ",")
 }
 
 // validateMetalRuntimeServiceAccountToken refuses a spec.serviceAccountToken
@@ -425,11 +466,11 @@ func validateMetalRuntimeServiceAccountToken(spec inferencev1alpha1.MetalRuntime
 	if err := validateServiceAccountTokenPath(token.Path); err != nil {
 		return fmt.Errorf("spec.serviceAccountToken.path: %w", err)
 	}
-	for i, v := range spec.Volumes {
-		if v.ContainerPath == containerServiceAccountTokenDir ||
-			strings.HasPrefix(v.ContainerPath, containerServiceAccountTokenDir+"/") {
-			return fmt.Errorf("spec.volumes[%d].containerPath %q must not be %s or under it, where the agent "+
-				"mounts the serviceAccountToken", i, v.ContainerPath, containerServiceAccountTokenDir)
+	for i, m := range spec.VolumeMounts {
+		if m.MountPath == containerServiceAccountTokenDir ||
+			strings.HasPrefix(m.MountPath, containerServiceAccountTokenDir+"/") {
+			return fmt.Errorf("spec.volumeMounts[%d].mountPath %q must not be %s or under it, where the agent "+
+				"mounts the serviceAccountToken", i, m.MountPath, containerServiceAccountTokenDir)
 		}
 	}
 	return nil

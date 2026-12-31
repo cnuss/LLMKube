@@ -56,6 +56,7 @@ var knownReasonConstants = map[string]string{
 	"EventReasonEndpointNameConflict":            EventReasonEndpointNameConflict,
 	"EventReasonDeviceNotAvailable":              EventReasonDeviceNotAvailable,
 	"EventReasonVolumeNotAllowed":                EventReasonVolumeNotAllowed,
+	"EventReasonVolumeNotAvailable":              EventReasonVolumeNotAvailable,
 	"EventReasonModelSourceNotAllowed":           EventReasonModelSourceNotAllowed,
 	"EventReasonExtraArgsRejected":               EventReasonExtraArgsRejected,
 	"EventReasonServiceNameTooLong":              EventReasonServiceNameTooLong,

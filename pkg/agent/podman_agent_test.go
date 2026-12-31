@@ -26,7 +26,9 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
@@ -97,7 +99,8 @@ func TestEnsureProcess_PodmanRefusals(t *testing.T) {
 			}},
 		{name: "volume outside the roots", reason: EventReasonVolumeNotAllowed, want: "--allowed-volume-roots",
 			objects: func(mr *inferencev1alpha1.MetalRuntime, _ *inferencev1alpha1.InferenceService) {
-				mr.Spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: "/etc", ContainerPath: "/state"}}
+				mr.Spec.Volumes = []corev1.Volume{hostPathVolume("state", "/etc", corev1.HostPathDirectory)}
+				mr.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "state", MountPath: "/state"}}
 			}},
 		{name: "executor not listed", reason: EventReasonExecutorNotSupportedByRuntime, want: "spec.executors [native]",
 			objects: func(mr *inferencev1alpha1.MetalRuntime, _ *inferencev1alpha1.InferenceService) {
@@ -297,13 +300,86 @@ func TestChargedOutsideAgentCgroup(t *testing.T) {
 	}
 }
 
+// TestEnsureProcess_PodmanRefusesAnUnavailableVolume: an engine whose
+// Directory volume is missing or is a file, whose File volume is missing, or
+// whose writable mount the agent's user cannot write to, is refused with
+// VolumeNotAvailable and never started.
+func TestEnsureProcess_PodmanRefusesAnUnavailableVolume(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelsFile := filepath.Join(root, "labels.json")
+	if err := os.WriteFile(labelsFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyDir := filepath.Join(root, "read-only")
+	if err := os.Mkdir(readOnlyDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := ParseAllowedVolumeRoots([]string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		volume   corev1.Volume
+		readOnly bool
+		want     string
+	}{
+		{"a missing Directory", hostPathVolume("labels", filepath.Join(root, "missing"), corev1.HostPathDirectory),
+			false, "does not exist, and hostPath.type Directory needs one"},
+		{"a Directory that is a file", hostPathVolume("labels", labelsFile, corev1.HostPathDirectory),
+			false, "is a regular file, and hostPath.type Directory needs another kind"},
+		{"a missing File", hostPathVolume("labels", filepath.Join(root, "missing.json"), corev1.HostPathFile),
+			true, "does not exist, and hostPath.type File needs one"},
+		{"a writable mount of a read-only directory", hostPathVolume("labels", readOnlyDir,
+			corev1.HostPathDirectory), false, "is not writable by the agent's user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "a writable mount of a read-only directory" && os.Getuid() == 0 {
+				t.Skip("root writes to a 0500 directory")
+			}
+			a, ex, containers, isvc := podmanAgent(t, func(mr *inferencev1alpha1.MetalRuntime,
+				_ *inferencev1alpha1.InferenceService) {
+				mr.Spec.Volumes = []corev1.Volume{tc.volume}
+				mr.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "labels", MountPath: "/labels",
+					ReadOnly: tc.readOnly}}
+			})
+			a.config.AllowedVolumeRoots = roots
+			err := a.ensureProcess(context.Background(), isvc)
+			if err == nil || !strings.Contains(err.Error(), EventReasonVolumeNotAvailable) ||
+				!strings.Contains(err.Error(), tc.want) || ex.starts != 0 || len(containers.runArgs) != 0 {
+				t.Fatalf("err = %v starts = %d runs = %d, want %s: %s and no start", err, ex.starts,
+					len(containers.runArgs), EventReasonVolumeNotAvailable, tc.want)
+			}
+			if isvc.Status.SchedulingStatus != EventReasonVolumeNotAvailable {
+				t.Errorf("schedulingStatus = %q, want %s", isvc.Status.SchedulingStatus, EventReasonVolumeNotAvailable)
+			}
+		})
+	}
+	t.Run("a read-only mount of a read-only directory", func(t *testing.T) {
+		a, ex, _, isvc := podmanAgent(t, func(mr *inferencev1alpha1.MetalRuntime,
+			_ *inferencev1alpha1.InferenceService) {
+			mr.Spec.Volumes = []corev1.Volume{hostPathVolume("labels", readOnlyDir, corev1.HostPathDirectory)}
+			mr.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "labels", MountPath: "/labels", ReadOnly: true}}
+		})
+		a.config.AllowedVolumeRoots = roots
+		if err := a.ensureProcess(context.Background(), isvc); err != nil || ex.starts != 1 {
+			t.Fatalf("err = %v starts = %d, want the engine started", err, ex.starts)
+		}
+	})
+}
+
 func TestValidateMetalRuntime_PodmanFields(t *testing.T) {
 	resident := resource.MustParse("1Gi")
 	valid := inferencev1alpha1.MetalRuntimeSpec{
 		Memory:    inferencev1alpha1.MetalRuntimeMemory{ResidentBytes: &resident},
 		Executors: []string{inferencev1alpha1.ExecutorNative, inferencev1alpha1.ExecutorPodman},
 		Devices:   []string{"vendor.example/accelerator=0"},
-		Volumes:   []inferencev1alpha1.MetalRuntimeVolume{{HostPath: "/srv/state", ContainerPath: "/state"}},
+		Volumes:   []corev1.Volume{hostPathVolume("state", "/srv/state", corev1.HostPathDirectory)},
+		VolumeMounts: []corev1.VolumeMount{{Name: "state", MountPath: "/state"},
+			{Name: "state", MountPath: "/config", ReadOnly: true}},
 	}
 	if _, err := newResolvedMetalRuntime("engine", valid); err != nil {
 		t.Fatalf("a valid podman MetalRuntime: %v", err)
@@ -317,14 +393,53 @@ func TestValidateMetalRuntime_PodmanFields(t *testing.T) {
 			s.Devices = []string{"vendor.example/a=0", "vendor.example/a=0"}
 		},
 		"relative host path": func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: "srv", ContainerPath: "/state"}}
+			s.Volumes[0].HostPath.Path = "srv"
+		},
+		"a host path with a comma": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes[0].HostPath.Path = "/srv/a,b"
+		},
+		"an unknown hostPath type": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes[0].HostPath.Type = ptr.To(corev1.HostPathType("Pipe"))
+		},
+		"a source other than hostPath": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes[0].EmptyDir = &corev1.EmptyDirVolumeSource{}
+		},
+		"no source": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes[0].HostPath = nil
+		},
+		"a volume name that is not a DNS label": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes[0].Name = "State"
+			s.VolumeMounts = nil
+		},
+		"one volume name twice": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Volumes = append(s.Volumes, hostPathVolume("state", "/srv/other", corev1.HostPathUnset))
+		},
+		"a mount of no volume": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[0].Name = "cache"
 		},
 		"over the model": func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: "/srv", ContainerPath: "/models/x"}}
+			s.VolumeMounts[0].MountPath = "/models/x"
 		},
-		"one container path twice": func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{{HostPath: "/a", ContainerPath: "/state"},
-				{HostPath: "/b", ContainerPath: "/state"}}
+		"at the root": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[0].MountPath = "/"
+		},
+		"a relative mount path": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[0].MountPath = "state"
+		},
+		"one mount path twice": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[1].MountPath = "/state"
+		},
+		"a subPath": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[0].SubPath = "labels"
+		},
+		"a subPathExpr": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[0].SubPathExpr = "$(POD_NAME)"
+		},
+		"a bidirectional mount": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[0].MountPropagation = ptr.To(corev1.MountPropagationBidirectional)
+		},
+		"a recursive read-only mount": func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.VolumeMounts[1].RecursiveReadOnly = ptr.To(corev1.RecursiveReadOnlyEnabled)
 		},
 	} {
 		spec := *valid.DeepCopy()

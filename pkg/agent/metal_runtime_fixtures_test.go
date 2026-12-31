@@ -207,6 +207,16 @@ func testDaemonMetalRuntime(name string, port int, apiPrefix string) *inferencev
 	}
 }
 
+// hostPathVolume is a spec.volumes entry named name for hostPath, with
+// hostPath.type pathType, or unset for "".
+func hostPathVolume(name, hostPath string, pathType corev1.HostPathType) corev1.Volume {
+	source := &corev1.HostPathVolumeSource{Path: hostPath}
+	if pathType != corev1.HostPathUnset {
+		source.Type = &pathType
+	}
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{HostPath: source}}
+}
+
 // metalRuntimeISVC is the refusal fixture InferenceService whose runtime
 // names the MetalRuntime runtime.
 func metalRuntimeISVC(name, runtime string) *inferencev1alpha1.InferenceService {

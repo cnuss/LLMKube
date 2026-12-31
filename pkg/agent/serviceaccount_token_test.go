@@ -419,8 +419,8 @@ func TestValidateMetalRuntime_ServiceAccountToken(t *testing.T) {
 		return mr
 	}
 	volume := tokenMetalRuntime()
-	volume.Spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
-		{HostPath: "/srv/x", ContainerPath: "/run/llmkube/serviceaccount/x"}}
+	volume.Spec.Volumes = []corev1.Volume{hostPathVolume("x", "/srv/x", corev1.HostPathUnset)}
+	volume.Spec.VolumeMounts = []corev1.VolumeMount{{Name: "x", MountPath: "/run/llmkube/serviceaccount/x"}}
 	argsWithout := testMetalRuntime("laya", "fake-engine", "--token-file", "{serviceAccountTokenPath}")
 	envWithout := testMetalRuntime("laya", "fake-engine")
 	envWithout.Spec.Env = []corev1.EnvVar{{Name: "TOKEN_FILE", Value: "{serviceAccountTokenPath}"}}
