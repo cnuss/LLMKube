@@ -894,7 +894,7 @@ func settleFixture(t *testing.T) (a *MetalAgent, ex *recordingExecutor, clock *t
 func criticalSample(a *MetalAgent) {
 	a.handleMemoryPressure(context.Background(), MemoryPressureCritical, MemoryStats{
 		TotalMemory: 100 << 30, AvailableMemory: 5 << 30, TotalFootprint: 65 << 30,
-		ProcessFootprint: map[string]uint64{"svc-batch": 15 << 30, "svc-high": 50 << 30},
+		ProcessFootprint: map[string]uint64{"default/svc-batch": 15 << 30, "default/svc-high": 50 << 30},
 	})
 }
 
