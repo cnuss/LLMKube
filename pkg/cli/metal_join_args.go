@@ -57,6 +57,7 @@ var metalAgentFlags = map[string]agentFlagKind{
 	"apple-power-enabled":                agentFlagBool,
 	"apple-power-interval":               agentFlagDuration,
 	"client-port":                        agentFlagInt,
+	"config":                             agentFlagString,
 	"download-free-space-headroom":       agentFlagString,
 	"enable-experimental-vz":             agentFlagBool,
 	"engine-env-passthrough":             agentFlagString,
@@ -114,6 +115,7 @@ var metalAgentFlags = map[string]agentFlagKind{
 // undo what it sets up, and why. --agent-arg refuses them, and a re-join does
 // not carry them over from the previous LaunchAgent.
 var metalJoinManagedFlags = map[string]string{
+	"config":                      "join writes the agent's flags itself",
 	"kubeconfig":                  "join writes the agent's kubeconfig",
 	"kube-context":                "join's kubeconfig has one context, the host's own",
 	"namespace":                   "the join string sets it",
@@ -182,13 +184,15 @@ func parseAgentArgs(args []string) ([]agentArg, error) {
 			continue
 		}
 		kind, known := metalAgentFlags[name]
-		next := i+1 < len(args)
-		takesValue := known && kind != agentFlagBool || !known && next && !strings.HasPrefix(args[i+1], "-")
+		takesValue := known && kind != agentFlagBool
+		if !known && i+1 < len(args) {
+			takesValue = !strings.HasPrefix(args[i+1], "-")
+		}
 		if !takesValue {
 			out = append(out, agentArg{name: name})
 			continue
 		}
-		if !next {
+		if i+1 >= len(args) {
 			return nil, fmt.Errorf("--%s has no value", name)
 		}
 		out = append(out, agentArg{name: name, value: args[i+1], hasValue: true})
