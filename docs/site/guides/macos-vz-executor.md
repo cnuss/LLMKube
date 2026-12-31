@@ -86,13 +86,13 @@ backend, ggml-virtgpu. The image stays as published:
 
 The agent builds both halves with patches of its own. The guest's
 `libggml-virtgpu.so` carries
-`pkg/vm/guest/apir/ggml-virtgpu-get-alloc-size.patch`. Unpatched at b11854,
+`internal/vz/guest/apir/ggml-virtgpu-get-alloc-size.patch`. Unpatched at b11854,
 the backend reserves only a graph tensor's own size, while ggml-metal's flash
 attention writes per-workgroup results past it. For a prompt whose first
 batch is under 20 tokens that overwrote other tensors, and the answer came
 out wrong. The patched backend asks the host for every tensor's size. The
 host library carries one too,
-`pkg/vm/guest/apir/ggml-virtgpu-backend-free-dispatch-contexts.patch`:
+`internal/vz/guest/apir/ggml-virtgpu-backend-free-dispatch-contexts.patch`:
 unpatched, it kept the ggml context it decodes each graph and tensor into,
 about 1.6 MB per graph for a 9B model, so the VM process grew with every
 token. The image is unchanged.
@@ -123,7 +123,7 @@ They are extracted by sha256 into the agent's private state directory and
 checked before every start. The hardened runtime's library validation
 accepts only libraries signed by the agent's own team, so the agent carries
 `com.apple.security.cs.disable-library-validation`. Release and
-`make build-metal-agent-vm` builds sign it in from `pkg/vm/vz.entitlements`.
+`make build-metal-agent-vm` builds sign it in from `internal/vz/vz.entitlements`.
 
 One GPU context per VM: llama.cpp's host library keeps its Metal backend in
 process globals and cannot load twice. That fits one engine per VM. An
@@ -247,4 +247,4 @@ default).
 
 The VM's GPU device is a Go port of
 [metal-virtio](https://github.com/Defilan/metal-virtio) (Apache-2.0); its
-notice is in `pkg/vm/NOTICE`.
+notice is in `internal/vz/NOTICE`.

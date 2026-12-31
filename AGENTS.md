@@ -251,9 +251,9 @@ Use `feat!:` / `fix!:` for breaking changes.
 | `cmd/`                  | Entry points (controller, router-proxy, metal-agent, CLI) |
 | `internal/controller/`  | Model, InferenceService, ModelPool, ModelRouter reconcilers |
 | `internal/metrics/`     | Prometheus metrics                                |
+| `internal/vz/`          | The metal-agent's `vm` subcommand for `spec.executor: vz`: a Linux VM with the Metal GPU device, its guest init, and its guest image and kernel sources |
 | `pkg/agent/`            | Metal-agent process executor and arg builders     |
 | `pkg/enginecontainer/`  | Engine container image, command, args and env, shared by the controller and the agent's VM path |
-| `pkg/vm/`               | The metal-agent's `vm` subcommand for `spec.executor: vz`: a Linux VM with the Metal GPU device, its guest init, and its guest image and kernel sources |
 | `pkg/cli/`              | Cobra CLI commands                                |
 | `api/v1alpha1/`         | Core CRD types (regenerate after editing)         |
 | `api/federation/`       | Federation CRD types                              |

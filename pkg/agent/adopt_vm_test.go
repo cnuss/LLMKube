@@ -24,7 +24,7 @@ import (
 	"testing"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
-	"github.com/defilantech/llmkube/pkg/vm"
+	"github.com/defilantech/llmkube/internal/vz"
 )
 
 // vmEnginePID is the VM process of an adopted vz engine; its VirtualMachine
@@ -102,7 +102,7 @@ func TestAdopt_VMEngineGuestMemoryCounted(t *testing.T) {
 			in := adoptInspector{
 				tokens: map[int]string{vmEnginePID: "t1"},
 				exes:   map[int]string{vmEnginePID: vmAgentExecutable},
-				argv:   map[int][]string{vmEnginePID: {vmAgentExecutable, vm.Command, "--image-store"}},
+				argv:   map[int][]string{vmEnginePID: {vmAgentExecutable, vz.Command, "--image-store"}},
 			}
 			a, _ := newAdoptAgent(t, in, true, map[int]bool{vmEnginePID: true})
 			writeVMEngineRecord(t, a, recordsExecutor)

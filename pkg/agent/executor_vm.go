@@ -31,24 +31,24 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/defilantech/llmkube/internal/vz"
 	"github.com/defilantech/llmkube/pkg/enginecontainer"
-	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 // VMExecutor runs a spec.executor vz service's engine container in a Linux
-// VM, one `llmkube-metal-agent vm` child per InferenceService (pkg/vm). The
+// VM, one `llmkube-metal-agent vm` child per InferenceService (internal/vz). The
 // child listens on the service's TCP port on the engine's bind host and
 // relays it to the engine's unix socket in the guest, so the health check,
 // client proxy, memory admission and endpoint registration see a VM engine
 // exactly as they see a native one. SIGTERM to the child stops the VM.
 //
-// The command line is pkg/vm's Options, which vm.ParseOptions reads.
+// The command line is internal/vz's Options, which vz.ParseOptions reads.
 type VMExecutor struct {
-	// command is the agent's own executable, run with vm.Command.
+	// command is the agent's own executable, run with vz.Command.
 	command string
 	// kernel is the guest kernel the agent carries, extracted to kernelDir
 	// and checked before every start.
-	kernel    *vm.EmbeddedFile
+	kernel    *vz.EmbeddedFile
 	kernelDir string
 	// vmStateDir holds the image store every VM shares (images/) and each
 	// service's own directory (services/<namespace>/<name>).
@@ -75,7 +75,7 @@ type VMExecutor struct {
 
 // NewVMExecutor creates an executor that runs each engine through command's
 // vm subcommand, booting kernel extracted into kernelDir.
-func NewVMExecutor(command string, kernel *vm.EmbeddedFile, kernelDir, vmStateDir string, models *MetalExecutor,
+func NewVMExecutor(command string, kernel *vz.EmbeddedFile, kernelDir, vmStateDir string, models *MetalExecutor,
 	logger *zap.SugaredLogger) *VMExecutor {
 	return &VMExecutor{
 		command:        command,
@@ -123,7 +123,7 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 		e.logger.Infow(warning.Error(), "namespace", config.Namespace, "name", config.Name)
 	}
 	listenAddress := net.JoinHostPort(bindHost(config), strconv.Itoa(port))
-	refusalPath := filepath.Join(e.serviceStateDir(config), vm.ImageRefusalFileName)
+	refusalPath := filepath.Join(e.serviceStateDir(config), vz.ImageRefusalFileName)
 	if err := os.Remove(refusalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("failed to clear the VM's last image refusal: %w", err)
 	}
@@ -132,7 +132,7 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 		"image", config.VMEngine.Image, "modelPath", modelPath, "listen", listenAddress,
 		"cpus", config.VMEngine.CPUs, "memoryMiB", config.VMEngine.MemoryMiB, "metalGPU", config.VMEngine.MetalGPU)
 
-	cmd := exec.Command(e.command, append([]string{vm.Command}, args...)...)
+	cmd := exec.Command(e.command, append([]string{vz.Command}, args...)...)
 	// Its own process group, so launchd's termination of the agent's group does
 	// not reach the VM and a restarted agent can adopt it (#2079); the agent's
 	// stop path signals it.

@@ -47,12 +47,12 @@ import (
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/internal/platform"
+	"github.com/defilantech/llmkube/internal/vz"
 	"github.com/defilantech/llmkube/pkg/agent"
 	"github.com/defilantech/llmkube/pkg/agent/policy"
 	"github.com/defilantech/llmkube/pkg/datadir"
 	"github.com/defilantech/llmkube/pkg/metaljoin"
 	"github.com/defilantech/llmkube/pkg/metalnode"
-	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 var (
@@ -816,8 +816,8 @@ func runSubcommand(args []string) (int, bool) {
 		return runStopEnginesCommand(args[2:]), true
 	case agent.ProbeCommand:
 		return runProbeCommand(args[2:], os.Stderr), true
-	case vm.Command:
-		return vm.Main(args[2:]), true
+	case vz.Command:
+		return vz.Main(args[2:]), true
 	}
 	return 0, false
 }

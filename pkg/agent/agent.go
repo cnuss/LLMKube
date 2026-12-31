@@ -46,11 +46,11 @@ import (
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/internal/safehttp"
+	"github.com/defilantech/llmkube/internal/vz"
 	"github.com/defilantech/llmkube/pkg/agent/ingress"
 	"github.com/defilantech/llmkube/pkg/agent/policy"
 	"github.com/defilantech/llmkube/pkg/metalnode"
 	"github.com/defilantech/llmkube/pkg/ociimage"
-	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 // Inference runtime identifiers used by MetalAgentConfig.Runtime and
@@ -423,14 +423,14 @@ type MetalAgent struct {
 	// under; empty means defaultCgroupRoot.
 	containerCgroupRoot string
 	// guestKernel returns the VM guest kernel this agent carries
-	// (vm.GuestKernel); a seam so tests carry a fake one.
-	guestKernel func() (*vm.EmbeddedFile, error)
+	// (vz.GuestKernel); a seam so tests carry a fake one.
+	guestKernel func() (*vz.EmbeddedFile, error)
 	// vmCommand returns the executable VMExecutor runs as `vm`: this agent's
 	// own (agentExecutable); a seam so tests run a fake.
 	vmCommand func() (string, error)
 	// apirPayload returns the API Remoting libraries this agent carries
-	// (vm.EmbeddedAPIRPayload); a seam so tests carry fake ones.
-	apirPayload func() (*vm.APIRPayload, error)
+	// (vz.EmbeddedAPIRPayload); a seam so tests carry fake ones.
+	apirPayload func() (*vz.APIRPayload, error)
 	// vmKernelDir and vmKernel are where VMExecutor extracts the guest kernel
 	// and the kernel it extracts; removeStaleVMKernels keeps that one, and the
 	// API Remoting host libraries of this agent's payload.
@@ -444,7 +444,7 @@ type MetalAgent struct {
 	// vmGuestMemory is the guest memory monitor's state per VM engine; only
 	// its goroutine touches it.
 	vmGuestMemory  map[string]*vmGuestMemoryState
-	vmKernel       *vm.EmbeddedFile
+	vmKernel       *vz.EmbeddedFile
 	registry       *ServiceRegistry
 	processes      map[string]*ManagedProcess // namespacedName -> process
 	logger         *zap.SugaredLogger
@@ -883,8 +883,8 @@ func NewMetalAgent(config MetalAgentConfig) *MetalAgent {
 		relayNotAdoptedSent: make(map[string]bool),
 		digestMismatches:    newDigestMismatchMemo(),
 		binaryRules:         newBinaryRules(goruntime.GOOS, config.AllowedBinaryRoots),
-		guestKernel:         vm.GuestKernel,
-		apirPayload:         vm.EmbeddedAPIRPayload,
+		guestKernel:         vz.GuestKernel,
+		apirPayload:         vz.EmbeddedAPIRPayload,
 		vmCommand:           agentExecutable,
 		keepAwake:           keepAwake{mode: keepAwakeMode, assertion: newPowerAssertion()},
 	}

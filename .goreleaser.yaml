@@ -96,8 +96,8 @@ builds:
       - CGO_ENABLED=0
 
     # The arm64 agent embeds the VM guest kernel and init for spec.executor
-    # vm (pkg/vm/payload_embed.go), which the release workflow stages in
-    # pkg/vm/payload with make vm-payload before GoReleaser runs. The amd64
+    # vm (internal/vz/payload_embed.go), which the release workflow stages in
+    # internal/vz/payload with make vm-payload before GoReleaser runs. The amd64
     # agent builds the stub: VMs with the Metal GPU need Apple silicon.
     overrides:
       - goos: darwin
@@ -112,7 +112,7 @@ builds:
           env:
             - MACHOPLIST=./bin/machoplist
             # The agent's vm subcommand runs Virtualization.framework VMs.
-            - MACOS_SIGN_ENTITLEMENTS=pkg/vm/vz.entitlements
+            - MACOS_SIGN_ENTITLEMENTS=internal/vz/vz.entitlements
           output: true
 
   # Linux host agent (experimental). Separate from llmkube-metal-agent, whose

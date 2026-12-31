@@ -26,8 +26,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
+	"github.com/defilantech/llmkube/internal/vz"
 	"github.com/defilantech/llmkube/pkg/enginecontainer"
-	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 // Guest resources for a service whose spec.resources leaves them unset.
@@ -259,7 +259,7 @@ const unresolvedImageRootFilesystemBytes = 1 << 30
 
 // withVMGuestMemory adds a spec.executor vz service's guest memory to its
 // estimate: spec.resources.memory for the engine, and the image's root
-// filesystem, which pkg/vm boots as an initramfs in guest memory on top of
+// filesystem, which internal/vz boots as an initramfs in guest memory on top of
 // it. The estimate itself stays the host-side charge: in a VM the weights
 // and KV cache are GPU blobs the host allocates, as for a native engine. A
 // spec whose resources do not parse adds nothing here; the start refuses it
@@ -287,7 +287,7 @@ func (a *MetalAgent) vmRootFilesystemBytes(image string) uint64 {
 	if a.vmImageStore == "" {
 		return unresolvedImageRootFilesystemBytes
 	}
-	resolved, ok := vm.LastResolvedImage(a.vmImageStore, image)
+	resolved, ok := vz.LastResolvedImage(a.vmImageStore, image)
 	if !ok || resolved.InitramfsBytes <= 0 {
 		return unresolvedImageRootFilesystemBytes
 	}
@@ -305,8 +305,8 @@ func vmEngineImage(isvc *inferencev1alpha1.InferenceService) string {
 
 // vmGPUWindowRefusal returns why a spec.executor vz service's model cannot
 // load on the Metal GPU, or "" when it can. An upstream llama.cpp image maps
-// every GPU buffer into the device's shared-memory window (pkg/vm), so its
-// weights and KV cache must fit vm.SharedMemoryWindowBytes. An image that
+// every GPU buffer into the device's shared-memory window (internal/vz), so its
+// weights and KV cache must fit vz.SharedMemoryWindowBytes. An image that
 // brings its own GPU backend, as the mtlv image does, keeps its weights in
 // GPU-only blobs, which the window does not bound.
 func (a *MetalAgent) vmGPUWindowRefusal(isvc *inferencev1alpha1.InferenceService,
@@ -315,22 +315,22 @@ func (a *MetalAgent) vmGPUWindowRefusal(isvc *inferencev1alpha1.InferenceService
 		return ""
 	}
 	image := vmEngineImage(isvc)
-	var resolved vm.ResolvedImage
+	var resolved vz.ResolvedImage
 	configKnown := false
 	if a.vmImageStore != "" {
-		resolved, configKnown = vm.LastResolvedImage(a.vmImageStore, image)
+		resolved, configKnown = vz.LastResolvedImage(a.vmImageStore, image)
 	}
-	if !vm.IsUpstreamLlamaCppImage(image, resolved.Config.Labels, configKnown) {
+	if !vz.IsUpstreamLlamaCppImage(image, resolved.Config.Labels, configKnown) {
 		return ""
 	}
 	gpuBufferBytes := estimate.WeightsBytes + estimate.KVCacheBytes
-	if gpuBufferBytes <= vm.SharedMemoryWindowBytes {
+	if gpuBufferBytes <= vz.SharedMemoryWindowBytes {
 		return ""
 	}
 	return fmt.Sprintf("the model's weights and KV cache need %s of GPU buffers, over the %s "+
 		"shared-memory window llama.cpp's API Remoting maps them through under spec.executor %q; "+
 		"lower spec.contextSize or use a smaller quantization, or set spec.executor to %q",
-		formatMemory(gpuBufferBytes), formatMemory(vm.SharedMemoryWindowBytes),
+		formatMemory(gpuBufferBytes), formatMemory(vz.SharedMemoryWindowBytes),
 		inferencev1alpha1.ExecutorVZ, inferencev1alpha1.ExecutorNative)
 }
 
@@ -339,7 +339,7 @@ func (a *MetalAgent) vmGPUWindowRefusal(isvc *inferencev1alpha1.InferenceService
 const vzExperimentalRefusal = "spec.executor vz is experimental: start the metal-agent with --enable-experimental-vz"
 
 // buildVMExecutor registers the VM executor when --enable-experimental-vz is
-// set and this agent carries the guest kernel (pkg/vm), and otherwise
+// set and this agent carries the guest kernel (internal/vz), and otherwise
 // records why the vz executor is unavailable.
 func (a *MetalAgent) buildVMExecutor() {
 	if !a.config.EnableExperimentalVZ {
@@ -401,7 +401,7 @@ func (a *MetalAgent) removeStaleVMKernels() {
 	if a.vmKernel == nil {
 		return
 	}
-	for _, err := range vm.RemoveStaleKernels(a.vmKernelDir, a.vmKernel) {
+	for _, err := range vz.RemoveStaleKernels(a.vmKernelDir, a.vmKernel) {
 		a.logger.Warnw("failed to remove a stale VM guest kernel", "error", err)
 	}
 	if a.apirPayload == nil {
@@ -411,14 +411,14 @@ func (a *MetalAgent) removeStaleVMKernels() {
 	if err != nil {
 		return
 	}
-	for _, err := range vm.RemoveStaleAPIRHostLibraries(a.vmKernelDir, payload) {
+	for _, err := range vz.RemoveStaleAPIRHostLibraries(a.vmKernelDir, payload) {
 		a.logger.Warnw("failed to remove stale API Remoting host libraries", "error", err)
 	}
 }
 
 // removeUnusedVMInitramfs deletes the VM root filesystems in the image store
 // that no adopted engine's VM booted and no image reference last resolved
-// to (vm.RemoveUnusedInitramfs). A VM engine whose booted initramfs is
+// to (vz.RemoveUnusedInitramfs). A VM engine whose booted initramfs is
 // recorded nowhere keeps every initramfs. A VM engine is one under
 // spec.executor vz or one logging to a VM log, for an adopted engine whose
 // executor is unknown.
@@ -430,14 +430,14 @@ func (a *MetalAgent) removeUnusedVMInitramfs() {
 	unknownBootKey := ""
 	a.mu.RLock()
 	for key, p := range a.processes {
-		if initramfsPath, ok := vm.ReadBootedInitramfs(vmServiceStateDir(a.vmStateDir, p.Namespace, p.Name)); ok {
+		if initramfsPath, ok := vz.ReadBootedInitramfs(vmServiceStateDir(a.vmStateDir, p.Namespace, p.Name)); ok {
 			bootedInitramfsPaths = append(bootedInitramfsPaths, initramfsPath)
 			continue
 		}
 		if p.Executor != inferencev1alpha1.ExecutorVZ && !strings.HasPrefix(filepath.Base(p.logPath), vmLogName+"-") {
 			continue
 		}
-		if initramfsPath, ok := vm.BootedInitramfsFromVMLog(p.logPath); ok {
+		if initramfsPath, ok := vz.BootedInitramfsFromVMLog(p.logPath); ok {
 			bootedInitramfsPaths = append(bootedInitramfsPaths, initramfsPath)
 			continue
 		}
@@ -450,7 +450,7 @@ func (a *MetalAgent) removeUnusedVMInitramfs() {
 			"key", unknownBootKey)
 		return
 	}
-	removed, errs := vm.RemoveUnusedInitramfs(a.vmImageStore, bootedInitramfsPaths)
+	removed, errs := vz.RemoveUnusedInitramfs(a.vmImageStore, bootedInitramfsPaths)
 	for _, err := range errs {
 		a.logger.Warnw("failed to remove an unused VM initramfs", "error", err)
 	}

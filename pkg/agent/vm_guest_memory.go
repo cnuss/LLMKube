@@ -22,7 +22,7 @@ import "fmt"
 // lives in Virtualization.framework's VirtualMachine XPC service, a process
 // launchd starts, which every other Virtualization.framework user on the Mac
 // (Docker Desktop, for one) runs as well. The VM process makes itself
-// responsible for itself when it starts (pkg/vm), so macOS records it as the
+// responsible for itself when it starts (internal/vz), so macOS records it as the
 // responsible process of its VirtualMachine service, and that is how its
 // service is told apart from every other.
 

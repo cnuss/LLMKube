@@ -31,9 +31,9 @@ const LlamaCppVMImage = LlamaCppImage
 
 // LlamaCppMtlvImage is llama-server with llama.cpp's Metal backend over
 // metal-virtio's Linux Metal (mtlv) library, built by make
-// build-llmkube-vm-image from pkg/vm/guest: an image that brings its own GPU
+// build-llmkube-vm-image from internal/vz/guest: an image that brings its own GPU
 // backend, run with spec.image. The tag is the llama.cpp commit the mtlv
-// patch applies to (pkg/vm/guest/LLAMA_CPP_BASE_COMMIT).
+// patch applies to (internal/vz/guest/LLAMA_CPP_BASE_COMMIT).
 const LlamaCppMtlvImage = "ghcr.io/defilantech/llmkube-llama-mtlv:b1b770d"
 
 // VMGuestSocketPath is the unix socket the engine listens on inside the VM. It

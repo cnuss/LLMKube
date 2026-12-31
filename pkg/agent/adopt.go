@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
-	"github.com/defilantech/llmkube/pkg/vm"
+	"github.com/defilantech/llmkube/internal/vz"
 )
 
 // Outcomes of evaluating one engine record at startup, the result label of
@@ -268,7 +268,7 @@ func (a *MetalAgent) serving(ctx context.Context, rec engineRecord) bool {
 // adoptedExecutor is the spec.executor an adopted engine was started under:
 // its record's, or, for a record written before records carried it,
 // inferencev1alpha1.ExecutorVZ when the engine runs the agent's vm
-// subcommand (argv[1] is vm.Command), which only a VM engine does.
+// subcommand (argv[1] is vz.Command), which only a VM engine does.
 func (a *MetalAgent) adoptedExecutor(rec engineRecord) string {
 	if rec.Executor != "" || rec.PID <= 0 {
 		return rec.Executor
@@ -278,7 +278,7 @@ func (a *MetalAgent) adoptedExecutor(rec engineRecord) string {
 		return ""
 	}
 	argv, err := inspector.Arguments(rec.PID, 2)
-	if err != nil || len(argv) < 2 || argv[1] != vm.Command {
+	if err != nil || len(argv) < 2 || argv[1] != vz.Command {
 		return ""
 	}
 	return inferencev1alpha1.ExecutorVZ

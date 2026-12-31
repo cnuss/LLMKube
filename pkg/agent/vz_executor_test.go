@@ -36,9 +36,9 @@ import (
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/internal/controller"
+	"github.com/defilantech/llmkube/internal/vz"
 	"github.com/defilantech/llmkube/pkg/enginecontainer"
 	"github.com/defilantech/llmkube/pkg/gguf"
-	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 // vmISVC is the service "svc" with spec.executor vz.
@@ -389,7 +389,7 @@ func TestWithVMGuestMemory(t *testing.T) {
 	}
 
 	a.vmImageStore = t.TempDir()
-	if err := vm.RecordResolvedImage(a.vmImageStore, vmEngineImage(isvc), vm.ResolvedImage{
+	if err := vz.RecordResolvedImage(a.vmImageStore, vmEngineImage(isvc), vz.ResolvedImage{
 		Digest: "sha256:aa", InitramfsBytes: 818500 << 10,
 	}); err != nil {
 		t.Fatal(err)
@@ -411,7 +411,7 @@ func TestVMGPUWindowRefusal(t *testing.T) {
 	upstream.Spec.Image = ""
 	refusal := a.vmGPUWindowRefusal(upstream, model, tooBig)
 	if !strings.Contains(refusal, formatMemory(9<<30)) ||
-		!strings.Contains(refusal, formatMemory(vm.SharedMemoryWindowBytes)) {
+		!strings.Contains(refusal, formatMemory(vz.SharedMemoryWindowBytes)) {
 		t.Errorf("refusal = %q, want it to name the 9 GiB the model needs and the window", refusal)
 	}
 	if refusal := a.vmGPUWindowRefusal(upstream, model, fits); refusal != "" {
@@ -433,7 +433,7 @@ func TestVMGPUWindowRefusal(t *testing.T) {
 		t.Errorf("an unresolved image outside upstream's repository was refused: %q", refusal)
 	}
 	a.vmImageStore = t.TempDir()
-	if err := vm.RecordResolvedImage(a.vmImageStore, mirrored.Spec.Image, vm.ResolvedImage{
+	if err := vz.RecordResolvedImage(a.vmImageStore, mirrored.Spec.Image, vz.ResolvedImage{
 		Digest: "sha256:aa", Config: v1.Config{Labels: map[string]string{
 			"org.opencontainers.image.source": "https://github.com/ggml-org/llama.cpp",
 		}},
@@ -557,9 +557,9 @@ func TestBuildVMExecutor_RequiresExperimentalFlag(t *testing.T) {
 func TestBuildVMExecutor_WithoutEmbeddedKernel(t *testing.T) {
 	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: t.TempDir(), EnableExperimentalVZ: true})
 	a.buildVMExecutor()
-	if a.vmExecutor != nil || a.vzExecutorRefusal(runtimeLlamaCPP) != vm.ErrNotEmbedded.Error() {
+	if a.vmExecutor != nil || a.vzExecutorRefusal(runtimeLlamaCPP) != vz.ErrNotEmbedded.Error() {
 		t.Fatalf("executor %v, refusal %q; want none and %q", a.vmExecutor, a.vzExecutorRefusal(runtimeLlamaCPP),
-			vm.ErrNotEmbedded)
+			vz.ErrNotEmbedded)
 	}
 }
 
@@ -567,7 +567,7 @@ func TestBuildVMExecutor_WithEmbeddedKernel(t *testing.T) {
 	stateDir := t.TempDir()
 	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: stateDir, EnableExperimentalVZ: true})
 	command, kernel := fakeVMCommand(t, "exec sleep 60\n")
-	a.guestKernel = func() (*vm.EmbeddedFile, error) { return kernel, nil }
+	a.guestKernel = func() (*vz.EmbeddedFile, error) { return kernel, nil }
 	a.vmCommand = func() (string, error) { return command, nil }
 	a.buildVMExecutor()
 	executor, ok := a.vmExecutor.(*VMExecutor)
@@ -703,7 +703,7 @@ func TestVZExecutorRefusesAModelOverTheGPUWindow(t *testing.T) {
 		t.Fatalf("get InferenceService: %v", gErr)
 	}
 	if got.Status.SchedulingStatus != EventReasonExecutorNotAvailable ||
-		!strings.Contains(got.Status.SchedulingMessage, formatMemory(vm.SharedMemoryWindowBytes)) {
+		!strings.Contains(got.Status.SchedulingMessage, formatMemory(vz.SharedMemoryWindowBytes)) {
 		t.Errorf("status = %q %q, want %s naming the window", got.Status.SchedulingStatus,
 			got.Status.SchedulingMessage, EventReasonExecutorNotAvailable)
 	}
@@ -745,7 +745,7 @@ func TestRemoveUnusedVMInitramfs_KeepsWhatAnAdoptedVMBooted(t *testing.T) {
 	if err := os.MkdirAll(serviceStateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := vm.RecordBootedInitramfs(serviceStateDir, bootedPath); err != nil {
+	if err := vz.RecordBootedInitramfs(serviceStateDir, bootedPath); err != nil {
 		t.Fatal(err)
 	}
 

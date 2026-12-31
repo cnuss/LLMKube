@@ -47,7 +47,7 @@ dist/
 /third_party_licenses/
 # The VM guest kernel and init make vm-payload stages for the darwin/arm64
 # agent's embed.
-/pkg/vm/payload/
+/internal/vz/payload/
 # go build ./cmd/affected-packages writes the tool binary here
 /affected-packages
 
