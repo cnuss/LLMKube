@@ -778,6 +778,22 @@ func TestValidateModelStoreCleanup(t *testing.T) {
 	}
 }
 
+// TestValidateKeepAwake: --keep-awake takes serving, always or never; an
+// empty or unknown value fails the start, naming the flag.
+func TestValidateKeepAwake(t *testing.T) {
+	for _, mode := range []string{"serving", "always", "never"} {
+		if err := validateKeepAwake(&AgentConfig{KeepAwake: mode}); err != nil {
+			t.Errorf("mode %q: %v", mode, err)
+		}
+	}
+	for _, mode := range []string{"", "on", "Serving"} {
+		if err := validateKeepAwake(&AgentConfig{KeepAwake: mode}); err == nil ||
+			!strings.Contains(err.Error(), "--keep-awake") {
+			t.Errorf("mode %q: error %v, want one naming --keep-awake", mode, err)
+		}
+	}
+}
+
 // TestValidateMemoryPreemption: --memory-preemption-enabled is refused without
 // the watchdog that restarts what it stops.
 func TestValidateMemoryPreemption(t *testing.T) {
