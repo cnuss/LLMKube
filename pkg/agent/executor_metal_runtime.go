@@ -173,12 +173,12 @@ func (e *MetalRuntimeExecutor) StartProcess(ctx context.Context, config Executor
 	}
 	var serviceAccountToken *serviceAccountTokenProjection
 	if token := config.ServiceAccountToken; token != nil {
-		if err := writeServiceAccountTokenFile(token.Projection.Path, token.Token); err != nil {
+		projection := token.Projection
+		if err := writeServiceAccountTokenFile(projection.hostTokenPath(), token.Token); err != nil {
 			return nil, fmt.Errorf("write the engine's ServiceAccount token: %w", err)
 		}
-		projection := token.Projection
 		serviceAccountToken = &projection
-		values.ServiceAccountTokenPath = projection.Path
+		values.ServiceAccountTokenPath = projection.hostTokenPath()
 	}
 	if rt.isDaemon() {
 		values.Port = rt.enginePort()

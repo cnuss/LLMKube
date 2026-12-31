@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -216,14 +217,23 @@ type MetalRuntimeSpec struct {
 	// spec.serviceAccountName, in the InferenceService's namespace, that the
 	// agent requests through the TokenRequest API for each engine it starts
 	// and keeps current, as the kubelet keeps a Pod's projected
-	// serviceAccountToken volume. The engine reads it from the file
-	// {serviceAccountTokenPath} names, which the agent replaces with a renewed
-	// token once 80% of its lifetime has passed or it is 24 hours old, and
-	// removes when the engine stops: re-read it rather than cache it. A
-	// service with no spec.serviceAccountName, or whose agent may not create
-	// a token for it, is refused with ServiceAccountTokenNotAvailable.
+	// serviceAccountToken volume. path is the token's file relative to the
+	// engine's token directory, as a projected volume's path is relative to
+	// its mount; {serviceAccountTokenPath} names the file, which the agent
+	// replaces with a renewed token once 80% of its lifetime has passed or it
+	// is 24 hours old, and removes when the engine stops: re-read it rather
+	// than cache it. audience is required: an empty audience would give a
+	// host engine a token valid against the Kubernetes API. expirationSeconds
+	// is 3600 when unset, which the agent applies, and at least 600. user is
+	// not supported. A service with no
+	// spec.serviceAccountName, or whose agent may not create a token for it,
+	// is refused with ServiceAccountTokenNotAvailable.
+	// +kubebuilder:validation:XValidation:rule="has(self.audience) && self.audience != ''",message="audience is required: an empty audience would give a host engine a token valid against the Kubernetes API"
+	// +kubebuilder:validation:XValidation:rule="!has(self.expirationSeconds) || (self.expirationSeconds >= 600 && self.expirationSeconds <= 4294967296)",message="expirationSeconds must be at least 600 (10 minutes) and at most 4294967296 (2^32)"
+	// +kubebuilder:validation:XValidation:rule="self.path != '' && !self.path.startsWith('/') && !self.path.startsWith('..') && !self.path.endsWith('/..') && !self.path.contains('/../')",message="path must be a relative path with no '..' segment that does not start with '..'"
+	// +kubebuilder:validation:XValidation:rule="!has(self.user)",message="user is not supported: the token file is owned by the user the agent runs as"
 	// +optional
-	ServiceAccountToken *MetalRuntimeServiceAccountToken `json:"serviceAccountToken,omitempty"`
+	ServiceAccountToken *corev1.ServiceAccountTokenProjection `json:"serviceAccountToken,omitempty"`
 
 	// TerminationGracePeriodSeconds bounds a stop, as on a Pod: preStop and
 	// then, for binary, the wait between SIGTERM and SIGKILL share it.
@@ -232,30 +242,6 @@ type MetalRuntimeSpec struct {
 	// +kubebuilder:validation:Maximum=3600
 	// +optional
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
-}
-
-// MetalRuntimeServiceAccountToken is the ServiceAccount token an engine is
-// given, the fields of a projected serviceAccountToken volume source but its
-// path: the agent names the file.
-type MetalRuntimeServiceAccountToken struct {
-	// Audience is the token's intended audience: its recipient must find one
-	// of its own identifiers in the token's aud claim and reject the token
-	// otherwise. Required, unlike on a projected volume, where an empty
-	// audience asks for a token for the Kubernetes API server: an engine
-	// outside the cluster names the service it calls.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=1024
-	// +required
-	Audience string `json:"audience"`
-
-	// ExpirationSeconds is the token's requested lifetime, at least 10
-	// minutes, as for a projected volume; the API server's
-	// --service-account-max-token-expiration may cut it shorter.
-	// +kubebuilder:default=3600
-	// +kubebuilder:validation:Minimum=600
-	// +kubebuilder:validation:Maximum=4294967296
-	// +optional
-	ExpirationSeconds *int64 `json:"expirationSeconds,omitempty"`
 }
 
 // MetalRuntimeDaemon is a long-lived server on the host, run by the operator,
