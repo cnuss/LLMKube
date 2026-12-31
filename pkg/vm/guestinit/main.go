@@ -336,8 +336,9 @@ func (c *controlChannel) reportMemory(enginePID int) {
 		}
 		vmstat, _ := os.ReadFile("/proc/vmstat")
 		engineStatus, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", enginePID))
+		engineStat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", enginePID))
 		memory, err := guestrun.ParseGuestMemory(string(meminfo), string(vmstat), string(engineStatus),
-			uint64(os.Getpagesize())) //nolint:gosec // G115: a page size is positive
+			string(engineStat), uint64(os.Getpagesize())) //nolint:gosec // G115: a page size is positive
 		if err != nil {
 			continue
 		}
