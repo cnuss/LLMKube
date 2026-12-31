@@ -1038,10 +1038,17 @@ messages. `output: {stdout: Discard}` keeps stdout off disk and stderr in the
 log file:
 
 - `stdout` and `stderr` each take `LogFile` (the default) or `Discard`.
-- The agent keeps the last 64 KiB of a `Discard` stream in memory. When the
-  engine fails its start or exits, the last 20 lines of it go to the agent's
-  own log, next to the log file's tail; Events and the InferenceService's
-  status carry neither.
+- The last 20 lines of a `LogFile` stream are copied into the agent's own
+  log (`metal-agent.log`) when the engine fails its start or exits, so
+  content an engine logs on a `LogFile` stream reaches that log too.
+- Nothing of a `Discard` stream reaches any file, the agent's log included.
+  Until the engine is first ready, when it has served no request (only the
+  agent's own probes, such as the chat probe's `ping`), the agent keeps the
+  stream's last 64 KiB in memory, and a failed start puts its last 20 lines
+  in the error the agent logs. Once the engine is ready the agent keeps
+  nothing of the stream, and an exit logs only `discardedOutputBytes`, the
+  number of bytes it discarded. Events and the InferenceService's status
+  carry no tail of either stream.
 - The engine writes a `Discard` stream to a named pipe beside its log file,
   `metalruntime-<MetalRuntime>-<namespace>-<name>.discarded.fifo`, which holds
   no data on disk. While the agent is not running (an upgrade, a restart), the

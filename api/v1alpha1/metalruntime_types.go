@@ -148,10 +148,14 @@ type MetalRuntimeSpec struct {
 	// Output is where the engine's stdout and stderr go. LogFile, the
 	// default, writes a stream to the engine's log file on the host,
 	// <model store>/metalruntime-<runtime>-<namespace>-<name>.log (mode 0600;
-	// the previous run's is kept as <log>.1). Discard writes nothing of a
-	// stream to disk: the agent keeps its last 64 KiB in memory, and writes
-	// the last lines of that to its own log only when the engine fails its
-	// start or exits. An engine that logs request or response content writes
+	// the previous run's is kept as <log>.1), and the agent copies its last
+	// lines into the agent's own log when the engine fails its start or
+	// exits. Discard writes nothing of a stream to any file, the agent's log
+	// included. Until the engine is first ready, when it has served no
+	// request, the agent keeps the stream's last 64 KiB in memory and puts
+	// its last lines in the error of a failed start; once the engine is ready
+	// it keeps nothing of the stream, and an exit logs only how many bytes
+	// it discarded. An engine that logs request or response content writes
 	// that content to the host's disk unless the stream it logs on is
 	// Discard.
 	//
@@ -253,8 +257,8 @@ const (
 	// on the host. The default, and what an empty value means.
 	MetalRuntimeStreamLogFile MetalRuntimeStreamDestination = "LogFile"
 
-	// MetalRuntimeStreamDiscard writes nothing of the stream to disk; the
-	// agent keeps its last 64 KiB in memory.
+	// MetalRuntimeStreamDiscard writes nothing of the stream to any file;
+	// the agent keeps its last 64 KiB in memory until the engine is ready.
 	MetalRuntimeStreamDiscard MetalRuntimeStreamDestination = "Discard"
 )
 

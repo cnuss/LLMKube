@@ -70,13 +70,16 @@ func (s engineStreams) anyDiscarded() bool {
 		s.stderr == inferencev1alpha1.MetalRuntimeStreamDiscard
 }
 
-// discardedOutputTail holds the last processLogTailBytes an engine wrote to
-// its Discard streams, in memory only.
+// discardedOutputTail counts what an engine writes to its Discard streams
+// and, until stopKeepingTail, holds the last processLogTailBytes of it, in
+// memory only.
 type discardedOutputTail struct {
 	mu      sync.Mutex
 	ring    []byte
 	next    int
 	wrapped bool
+	// discardedBytes is every byte written, kept or not.
+	discardedBytes int64
 
 	sourceEnded     chan struct{}
 	sourceEndedOnce sync.Once
@@ -86,11 +89,16 @@ func newDiscardedOutputTail() *discardedOutputTail {
 	return &discardedOutputTail{ring: make([]byte, processLogTailBytes), sourceEnded: make(chan struct{})}
 }
 
-// Write keeps the last processLogTailBytes of what it is given.
+// Write counts what it is given and keeps its last processLogTailBytes
+// while the tail is kept.
 func (t *discardedOutputTail) Write(p []byte) (int, error) {
 	written := len(p)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.discardedBytes += int64(written)
+	if t.ring == nil {
+		return written, nil
+	}
 	if len(p) > len(t.ring) {
 		p = p[len(p)-len(t.ring):]
 	}
@@ -105,18 +113,40 @@ func (t *discardedOutputTail) Write(p []byte) (int, error) {
 	return written, nil
 }
 
+// stopKeepingTail drops what the tail holds and keeps nothing written from
+// now on, only its count. Called once the engine is ready: from then on it
+// serves requests, and its Discard streams may carry their content.
+func (t *discardedOutputTail) stopKeepingTail() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ring, t.next, t.wrapped = nil, 0, false
+}
+
+// countOnceEnded returns how many bytes were discarded, once the source has
+// ended or discardedOutputSourceEndWait has passed.
+func (t *discardedOutputTail) countOnceEnded() int64 {
+	t.waitForSourceEnd()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.discardedBytes
+}
+
+func (t *discardedOutputTail) waitForSourceEnd() {
+	select {
+	case <-t.sourceEnded:
+	case <-time.After(discardedOutputSourceEndWait):
+	}
+}
+
 // endSource marks that nothing writes to the tail any more.
 func (t *discardedOutputTail) endSource() {
 	t.sourceEndedOnce.Do(func() { close(t.sourceEnded) })
 }
 
 // lastLines returns the tail's last n lines, once its source has ended or
-// discardedOutputSourceEndWait has passed.
+// discardedOutputSourceEndWait has passed; "" after stopKeepingTail.
 func (t *discardedOutputTail) lastLines(n int) string {
-	select {
-	case <-t.sourceEnded:
-	case <-time.After(discardedOutputSourceEndWait):
-	}
+	t.waitForSourceEnd()
 	t.mu.Lock()
 	var kept []byte
 	if t.wrapped {
@@ -278,20 +308,22 @@ func drainDiscardedOutputPipe(reader *os.File, path string, tail *discardedOutpu
 }
 
 // followDiscardedOutputPipe opens the named pipe at path that an adopted
-// engine writes its Discard streams to, and drains it into a new tail.
+// engine, which has served requests, writes its Discard streams to, and
+// drains it into a new tail that keeps only its count.
 func followDiscardedOutputPipe(path string) (*discardedOutputTail, error) {
 	reader, err := openDiscardedOutputReader(path)
 	if err != nil {
 		return nil, err
 	}
 	tail := newDiscardedOutputTail()
+	tail.stopKeepingTail()
 	go drainDiscardedOutputPipe(reader, path, tail)
 	return tail, nil
 }
 
 // followAdoptedDiscardedOutput reopens the named pipe every adopted host
-// process engine writes its Discard streams to, so the agent holds their
-// tail again and the engine's writes stop waiting on a full pipe.
+// process engine writes its Discard streams to, so the engine's writes stop
+// waiting on a full pipe.
 func (a *MetalAgent) followAdoptedDiscardedOutput() {
 	a.mu.Lock()
 	defer a.mu.Unlock()

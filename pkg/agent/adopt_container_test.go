@@ -184,8 +184,8 @@ func TestWatchAdoptedContainers_HandlesTheExit(t *testing.T) {
 
 // TestWatchAdoptedContainers_AttachesToADiscardContainer: an adopted
 // container with a Discard stream, which podman keeps no log of, is attached
-// to: its LogFile stream is appended to the log, its Discard stream kept in
-// the tail.
+// to: its LogFile stream is appended to the log, its Discard stream only
+// counted.
 func TestWatchAdoptedContainers_AttachesToADiscardContainer(t *testing.T) {
 	a, containers := containerAdoptAgent(t)
 	logPath := filepath.Join(t.TempDir(), "svc.log")
@@ -213,11 +213,15 @@ func TestWatchAdoptedContainers_AttachesToADiscardContainer(t *testing.T) {
 		t.Errorf("log = %q, want the container's stderr appended and no stdout", log)
 	}
 	if proc.discardedOutput == nil {
-		t.Fatal("no tail of the adopted container's Discard stream")
+		t.Fatal("no count of the adopted container's Discard stream")
 	}
 	containers.exitContainer("llmkube-default-svc")
-	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "attached output of llmkube-default-svc" {
-		t.Errorf("discarded tail = %q, want the container's stdout", tail)
+	if got, want := proc.discardedOutput.countOnceEnded(),
+		int64(len("attached output of llmkube-default-svc\n")); got != want {
+		t.Errorf("discarded bytes = %d, want the container's stdout, %d", got, want)
+	}
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "" {
+		t.Errorf("discarded tail of an adopted container = %q, want none kept", tail)
 	}
 }
 

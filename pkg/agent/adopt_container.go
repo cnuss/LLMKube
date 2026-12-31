@@ -199,7 +199,7 @@ func (a *MetalAgent) watchAdoptedContainers(ctx context.Context) {
 // followAdoptedContainerLogs appends container's output from since to p's
 // log. A container with a Discard stream, which podman keeps no log of, is
 // attached to instead: its LogFile stream is appended to p's log and its
-// Discard stream kept in a new tail, from now on.
+// Discard stream counted, from now on.
 func (a *MetalAgent) followAdoptedContainerLogs(key string, p *ManagedProcess, container string, since time.Time) {
 	streams := newEngineStreams(p.MetalRuntime.Output)
 	if p.logPath == "" && !streams.anyDiscarded() {
@@ -226,10 +226,12 @@ func (a *MetalAgent) followAdoptedContainerLogs(key string, p *ManagedProcess, c
 }
 
 // attachAdoptedContainer copies container's output to logFile and a new
-// tail of its Discard streams, which p keeps.
+// count of its Discard streams, which p keeps; the engine has served
+// requests, so nothing of them is kept.
 func (a *MetalAgent) attachAdoptedContainer(key string, p *ManagedProcess, container string, streams engineStreams,
 	logFile *os.File) {
 	discarded := newDiscardedOutputTail()
+	discarded.stopKeepingTail()
 	stdout, stderr := containerOutputWriters(streams, logFile, discarded)
 	attached, err := a.containers.Attach(container, stdout, stderr)
 	if err != nil {

@@ -29,7 +29,10 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
@@ -546,15 +549,17 @@ func TestMetalRuntimeStartProcess_ModelDirInExtraArgs(t *testing.T) {
 	}
 }
 
-// discardFixture is metalRuntimeFixture with spec.output stdout and stderr
-// set, serving its readiness probe. {written} in body is a file the engine
-// can touch once it has written its output, which waitForFile waits on.
-func discardFixture(t *testing.T, body string, stdout, stderr inferencev1alpha1.MetalRuntimeStreamDestination,
+// discardStdoutFixture is metalRuntimeFixture with spec.output stdout
+// Discard and stderr set, serving its readiness probe. {written} in body is
+// a file the engine can touch once it has written its output, which
+// waitForFile waits on.
+func discardStdoutFixture(t *testing.T, body string, stderr inferencev1alpha1.MetalRuntimeStreamDestination,
 ) (*MetalRuntimeExecutor, ExecutorConfig, string) {
 	t.Helper()
 	written := filepath.Join(t.TempDir(), "written")
 	e, cfg, _ := metalRuntimeFixture(t, strings.ReplaceAll(body, "{written}", written))
-	cfg.MetalRuntime.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: stdout, Stderr: stderr}
+	cfg.MetalRuntime.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{
+		Stdout: inferencev1alpha1.MetalRuntimeStreamDiscard, Stderr: stderr}
 	port := readyPathPort(t)
 	e.allocatePort = func() (int, error) { return port, nil }
 	return e, cfg, written
@@ -579,8 +584,8 @@ func requireNoFileHolds(t *testing.T, dir, text string) {
 // its named pipe goes with the engine.
 func TestMetalRuntimeStartProcess_DiscardWritesNoLogFile(t *testing.T) {
 	discard := inferencev1alpha1.MetalRuntimeStreamDiscard
-	e, cfg, written := discardFixture(t, "echo 'srv  log_server_r: response: secret answer'\n"+
-		"echo 'warn: secret prompt' >&2\ntouch {written}\nexec sleep 60\n", discard, discard)
+	e, cfg, written := discardStdoutFixture(t, "echo 'srv  log_server_r: response: secret answer'\n"+
+		"echo 'warn: secret prompt' >&2\ntouch {written}\nexec sleep 60\n", discard)
 	var spawned SpawnedProcess
 	cfg.OnSpawned = func(sp SpawnedProcess) error { spawned = sp; return nil }
 	proc, err := e.StartProcess(context.Background(), cfg)
@@ -605,11 +610,12 @@ func TestMetalRuntimeStartProcess_DiscardWritesNoLogFile(t *testing.T) {
 	if err := e.StopProcess(proc.PID); err != nil {
 		t.Fatalf("StopProcess: %v", err)
 	}
-	tail := proc.discardedOutput.lastLines(processLogTailLines)
-	for _, want := range []string{"secret answer", "secret prompt"} {
-		if !strings.Contains(tail, want) {
-			t.Errorf("discarded tail = %q, want %q", tail, want)
-		}
+	wantBytes := int64(len("srv  log_server_r: response: secret answer\n") + len("warn: secret prompt\n"))
+	if got := proc.discardedOutput.countOnceEnded(); got != wantBytes {
+		t.Errorf("discarded bytes = %d, want %d", got, wantBytes)
+	}
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "" {
+		t.Errorf("discarded tail of a ready engine = %q, want none kept", tail)
 	}
 	requireNoFileHolds(t, e.modelStorePath, "secret")
 	waitForPathGone(t, pipe)
@@ -619,8 +625,8 @@ func TestMetalRuntimeStartProcess_DiscardWritesNoLogFile(t *testing.T) {
 // exits during its start reports what it wrote to a Discard stream in the
 // error, which the agent logs, and not in the Event's summary.
 func TestMetalRuntimeStartProcess_DiscardedExitCarriesTheTail(t *testing.T) {
-	e, cfg, _ := discardFixture(t, "echo 'error: no such model'\nexit 3\n",
-		inferencev1alpha1.MetalRuntimeStreamDiscard, inferencev1alpha1.MetalRuntimeStreamLogFile)
+	e, cfg, _ := discardStdoutFixture(t, "echo 'error: no such model'\nexit 3\n",
+		inferencev1alpha1.MetalRuntimeStreamLogFile)
 	e.allocatePort = func() (int, error) { return closedPort(t), nil }
 	_, err := e.StartProcess(context.Background(), cfg)
 	if err == nil {
@@ -640,9 +646,9 @@ func TestMetalRuntimeStartProcess_DiscardedExitCarriesTheTail(t *testing.T) {
 // TestMetalRuntimeStartProcess_DiscardStdoutKeepsStderrInTheLog: a Discard
 // stdout stays out of the log file its LogFile stderr goes to.
 func TestMetalRuntimeStartProcess_DiscardStdoutKeepsStderrInTheLog(t *testing.T) {
-	e, cfg, written := discardFixture(t, "echo 'srv  log_server_r: response: secret answer'\n"+
+	e, cfg, written := discardStdoutFixture(t, "echo 'srv  log_server_r: response: secret answer'\n"+
 		"echo 'fatal error: out of memory' >&2\ntouch {written}\nexec sleep 60\n",
-		inferencev1alpha1.MetalRuntimeStreamDiscard, inferencev1alpha1.MetalRuntimeStreamLogFile)
+		inferencev1alpha1.MetalRuntimeStreamLogFile)
 	proc, err := e.StartProcess(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("StartProcess: %v", err)
@@ -655,8 +661,58 @@ func TestMetalRuntimeStartProcess_DiscardStdoutKeepsStderrInTheLog(t *testing.T)
 	if err != nil || !strings.Contains(string(log), "out of memory") {
 		t.Errorf("log = %q, %v; want the engine's stderr", log, err)
 	}
-	if tail := proc.discardedOutput.lastLines(processLogTailLines); !strings.Contains(tail, "secret answer") {
-		t.Errorf("discarded tail = %q, want the engine's stdout", tail)
+	wantBytes := int64(len("srv  log_server_r: response: secret answer\n"))
+	if got := proc.discardedOutput.countOnceEnded(); got != wantBytes {
+		t.Errorf("discarded bytes = %d, want the engine's stdout, %d", got, wantBytes)
 	}
 	requireNoFileHolds(t, e.modelStorePath, "secret")
+}
+
+// TestMetalRuntimeEngineExit_ReadyEngineLogsNoDiscardedContent: an engine
+// that exits after it was ready has served requests, so the agent log gets
+// the byte count of its Discard stream and none of its content.
+func TestMetalRuntimeEngineExit_ReadyEngineLogsNoDiscardedContent(t *testing.T) {
+	answer := "srv  log_server_r: response: secret answer\n"
+	served := filepath.Join(t.TempDir(), "served")
+	e, cfg, _ := discardStdoutFixture(t, "while [ ! -e "+served+" ]; do sleep 0.05; done\n"+
+		"printf '"+strings.TrimSuffix(answer, "\n")+"\\n'\nexit 1\n",
+		inferencev1alpha1.MetalRuntimeStreamDiscard)
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	if err := os.WriteFile(served, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-proc.exit.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the engine did not exit")
+	}
+
+	core, logs := observer.New(zap.DebugLevel)
+	a := NewMetalAgent(MetalAgentConfig{
+		K8sClient:      fake.NewClientBuilder().WithScheme(newTestScheme()).Build(),
+		Namespace:      "default",
+		MemoryProvider: &mockMemoryProvider{totalBytes: 128 << 30},
+	})
+	a.logger = zap.New(core).Sugar()
+	key := cfg.Namespace + "/" + cfg.Name
+	a.processes[key] = proc
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a.handleEngineExit(ctx, key, proc)
+
+	exited := logs.FilterMessage("engine process exited").All()
+	if len(exited) != 1 {
+		t.Fatalf("engine exit log entries = %d, want 1", len(exited))
+	}
+	if got := exited[0].ContextMap()["discardedOutputBytes"]; got != int64(len(answer)) {
+		t.Errorf("discardedOutputBytes = %v, want %d", got, len(answer))
+	}
+	for _, entry := range logs.All() {
+		if text := fmt.Sprint(entry.Message, entry.ContextMap()); strings.Contains(text, "secret") {
+			t.Errorf("agent log entry %q carries discarded content", text)
+		}
+	}
 }
