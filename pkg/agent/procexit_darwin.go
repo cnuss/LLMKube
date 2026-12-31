@@ -24,11 +24,26 @@ import (
 	"fmt"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // processExitPoll is how often a process exit watch checks that its context
 // is still live. The exit itself wakes the watch at once.
 const processExitPoll = time.Second
+
+// darwinZombieState is SZOMB, kinfo_proc's p_stat for a zombie (<sys/proc.h>).
+const darwinZombieState = 5
+
+// processIsZombie reports whether pid is a zombie (kern.proc.pid.<pid>,
+// p_stat SZOMB). A lookup that fails reports false.
+func processIsZombie(pid int) bool {
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil {
+		return false
+	}
+	return kp.Proc.P_pid == int32(pid) && kp.Proc.P_stat == darwinZombieState //nolint:gosec // G115: PIDs fit in int32
+}
 
 // watchProcessExit reports the exit of pid, a process this agent did not
 // spawn and so cannot wait on (an engine adopted from a previous agent

@@ -314,14 +314,9 @@ func TestMetalStopProcess_KilledAfterGraceIsTyped(t *testing.T) {
 		t.Errorf("error message lost the historical text: %v", err)
 	}
 
-	// The SIGKILL must have landed: the child may need a moment to die.
-	gone := false
-	for i := 0; i < 50 && !gone; i++ {
-		gone = syscall.Kill(proc.PID, 0) == syscall.ESRCH
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !gone {
-		t.Errorf("process %d is still alive after a killed-after-grace stop", proc.PID)
+	// The stop returns only once the reaper has reaped the child.
+	if err := syscall.Kill(proc.PID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("process %d still present when the killed-after-grace stop returned (kill 0: %v)", proc.PID, err)
 	}
 }
 
@@ -483,6 +478,7 @@ func TestStopChild_UntrackedEscalatesToSIGKILL(t *testing.T) {
 	if !errors.As(err, &killed) {
 		t.Fatalf("err = %v, want KilledAfterGraceError for an untracked child that ignores SIGTERM", err)
 	}
+	requireExitedOrZombie(t, cmd.Process.Pid)
 	deadline := time.Now().Add(2 * time.Second)
 	for syscall.Kill(cmd.Process.Pid, 0) == nil && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -577,6 +573,7 @@ func TestStopEngineGroup_KillsTheWholeGroup(t *testing.T) {
 	if !errors.As(err, &killed) {
 		t.Fatalf("err = %v, want KilledAfterGraceError", err)
 	}
+	requireGroupEmpty(t, cmd.Process.Pid)
 	// The group is gone: signalling it fails with ESRCH. macOS answers EPERM while
 	// the group holds only zombies launchd has not reaped yet, so wait that out.
 	deadline := time.Now().Add(5 * time.Second)
@@ -735,6 +732,7 @@ func TestStopEngineGroup_LeaderExitsMemberSurvives(t *testing.T) {
 	if !errors.As(err, &killed) {
 		t.Fatalf("err = %v, want KilledAfterGraceError for the surviving member", err)
 	}
+	requireGroupEmpty(t, cmd.Process.Pid)
 	deadline := time.Now().Add(5 * time.Second)
 	probe := syscall.Kill(-cmd.Process.Pid, 0)
 	for (probe == nil || errors.Is(probe, syscall.EPERM)) && time.Now().Before(deadline) {
@@ -774,19 +772,23 @@ func TestStopEngineGroup_LeaderGoneAtDeadlineDrainsGroup(t *testing.T) {
 	t.Cleanup(func() { stopGracePeriod, stopPollInterval = origGrace, origPoll })
 	// scriptKill serializes calls, so the counters need no lock of their own.
 	var calls []string
-	termed, leaderProbes := false, 0
+	termed, groupKilled, leaderProbes := false, false, 0
 	scriptKill(t, func(pid int, sig syscall.Signal) error {
 		calls = append(calls, fmt.Sprintf("%d:%d", pid, sig))
 		switch {
 		case sig == syscall.SIGTERM:
 			termed = true
+		case sig == syscall.SIGKILL:
+			groupKilled = true
 		case pid == 4242 && sig == 0 && termed:
 			leaderProbes++
 			if leaderProbes > 1 { // the deadline re-probe
 				return syscall.ESRCH
 			}
+		case pid == -4242 && sig == 0 && groupKilled:
+			return syscall.ESRCH
 		}
-		return nil // the group (-4242) still has a member
+		return nil // the group (-4242) has a member until SIGKILL
 	})
 	err := stopEngineGroup(4242, 4242, "tok", fakeInspector{tokens: map[int]string{4242: "tok"}})
 	var killed *KilledAfterGraceError
@@ -829,6 +831,7 @@ func TestStopTrackedChild_LeaderExitsMemberSurvives(t *testing.T) {
 	if !errors.As(err, &killed) {
 		t.Fatalf("err = %v, want KilledAfterGraceError for the surviving member", err)
 	}
+	requireGroupEmpty(t, cmd.Process.Pid)
 	deadline := time.Now().Add(5 * time.Second)
 	probe := syscall.Kill(-cmd.Process.Pid, 0)
 	for (probe == nil || errors.Is(probe, syscall.EPERM)) && time.Now().Before(deadline) {
@@ -901,5 +904,125 @@ func TestMetalStopProcess_StopsTheEngineGroup(t *testing.T) {
 	if err := syscall.Kill(grandchild, 0); !errors.Is(err, syscall.ESRCH) {
 		_ = syscall.Kill(grandchild, syscall.SIGKILL)
 		t.Fatalf("grandchild %d survived the engine stop: %v", grandchild, err)
+	}
+}
+
+// requireExitedOrZombie fails the test unless ps reports pid gone or a zombie.
+func requireExitedOrZombie(t *testing.T, pid int) {
+	t.Helper()
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	state := strings.TrimSpace(string(out))
+	if err != nil && state == "" {
+		return // ps exits non-zero when no process has the PID
+	}
+	if !strings.HasPrefix(state, "Z") {
+		t.Fatalf("process %d in state %q when the stop returned, want it gone or a zombie", pid, state)
+	}
+}
+
+// requireGroupEmpty fails the test unless process group pgid has no live
+// member: ESRCH, or EPERM, macOS's answer for a group of zombies.
+func requireGroupEmpty(t *testing.T, pgid int) {
+	t.Helper()
+	if err := syscall.Kill(-pgid, 0); !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("process group %d still has members when the stop returned (kill 0: %v)", pgid, err)
+	}
+}
+
+// An adopted engine that ignores SIGTERM and whose parent is not the agent
+// becomes a zombie its parent never reaps once SIGKILLed. A zombie has freed
+// its memory and file descriptors, so the stop reports it killed at once
+// rather than waiting out killWaitPeriod for an ESRCH that never comes.
+func TestStopChild_UntrackedZombieIsGone(t *testing.T) {
+	origGrace, origWait := stopGracePeriod, killWaitPeriod
+	stopGracePeriod, killWaitPeriod = 200*time.Millisecond, 10*time.Second
+	t.Cleanup(func() { stopGracePeriod, killWaitPeriod = origGrace, origWait })
+
+	dir := t.TempDir()
+	ready, pidFile := filepath.Join(dir, "ready"), filepath.Join(dir, "engine.pid")
+	engineScript := "trap '' TERM; : > \"$1\"; while :; do sleep 0.05; done"
+	// The engine's parent execs sleep, which never reaps it.
+	parent := exec.Command("sh", "-c", "sh -c \"$1\" engine \"$2\" & echo $! > \"$3\"; exec sleep 30",
+		"parent", engineScript, ready, pidFile)
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	enginePID := 0
+	t.Cleanup(func() {
+		if enginePID > 0 && !processIsZombie(enginePID) {
+			_ = syscall.Kill(enginePID, syscall.SIGKILL)
+		}
+		_ = parent.Process.Kill()
+		_ = parent.Wait()
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(pidFile)
+		if _, readyErr := os.Stat(ready); err == nil && readyErr == nil && strings.TrimSpace(string(data)) != "" {
+			enginePID, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if enginePID <= 0 {
+		t.Fatal("engine never started and installed its SIGTERM trap")
+	}
+
+	var tr childTracker
+	start := time.Now()
+	err := tr.stopChild(enginePID)
+	elapsed := time.Since(start)
+	var killed *KilledAfterGraceError
+	if !errors.As(err, &killed) {
+		t.Fatalf("err = %v, want KilledAfterGraceError for an engine that is a zombie after SIGKILL", err)
+	}
+	if elapsed >= killWaitPeriod {
+		t.Fatalf("stop took %s: it waited out killWaitPeriod for a zombie", elapsed)
+	}
+	requireExitedOrZombie(t, enginePID)
+}
+
+// A process, or a process group, the kernel still reports after SIGKILL is not
+// stopped: every stop path gives up at killWaitPeriod with an error that
+// engineStopped rejects, never *KilledAfterGraceError.
+func TestStop_StillPresentAfterKillIsNotStopped(t *testing.T) {
+	origGrace, origWait := stopGracePeriod, killWaitPeriod
+	stopGracePeriod, killWaitPeriod = 50*time.Millisecond, 150*time.Millisecond
+	t.Cleanup(func() { stopGracePeriod, killWaitPeriod = origGrace, origWait })
+	origZombie := processIsZombieFn
+	processIsZombieFn = func(int) bool { return false }
+	t.Cleanup(func() { processIsZombieFn = origZombie })
+
+	in := fakeInspector{tokens: map[int]string{4242: "tok"}}
+	for _, tt := range []struct {
+		name      string
+		stop      func() error
+		sendsKill bool
+	}{
+		{"adopted process group", func() error { return stopEngineGroup(4242, 4242, "tok", in) }, true},
+		{"legacy single PID", func() error { return stopLegacyEngine(4242, "tok", in) }, true},
+		{"group whose leader exited", func() error { return drainProcessGroup(4242, 4242, time.Now(), killFn) }, true},
+		{"tracked child never reaped", func() error {
+			return awaitKilledChild(4242, &childExit{done: make(chan struct{})})
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sent := scriptKill(t, func(int, syscall.Signal) error { return nil }) // present forever
+			start := time.Now()
+			err := tt.stop()
+			if !errors.Is(err, errStillPresentAfterKill) || engineStopped(err) {
+				t.Fatalf("err = %v, want errStillPresentAfterKill, not counted as stopped", err)
+			}
+			var killed *KilledAfterGraceError
+			if errors.As(err, &killed) {
+				t.Fatalf("err = %v carries KilledAfterGraceError for a process still present", err)
+			}
+			if elapsed := time.Since(start); elapsed < killWaitPeriod {
+				t.Fatalf("gave up after %s, before killWaitPeriod %s", elapsed, killWaitPeriod)
+			}
+			if tt.sendsKill && !slices.Contains(*sent, syscall.SIGKILL) {
+				t.Fatalf("signals %v: SIGKILL never sent", *sent)
+			}
+		})
 	}
 }
