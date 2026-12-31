@@ -225,6 +225,62 @@ func TestCheckMetalAgentQuarantine(t *testing.T) {
 	}
 }
 
+// TestMetalJoinClearsTheQuarantineBeforeTheAgentStarts runs join with a
+// quarantined agent binary: one Gatekeeper does not accept as notarized is
+// refused before the string is used, and once it is, join removes the flag
+// before launchd first starts the agent.
+func TestMetalJoinClearsTheQuarantineBeforeTheAgentStarts(t *testing.T) {
+	_, c, ns := metalEnvtest(t)
+	mac := newFakeMac(t)
+	agentBin, err := filepath.EvalSymlinks(mac.agentBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac.quarantined = map[string]string{agentBin: "0381;6b35b2b4;;"}
+	mac.spctl = agentBin + ": rejected\n"
+	joinString, _ := issueJoinString(t, ns)
+
+	_, _, err = runMetal(t, "join", joinString, "--wait", "0")
+	if err == nil || !strings.Contains(err.Error(), "quarantined") || !strings.Contains(err.Error(), "has not been used") {
+		t.Fatalf("join with a quarantined binary Gatekeeper rejects: %v", err)
+	}
+	if entries, _ := os.ReadDir(mac.home); len(entries) != 0 {
+		t.Errorf("a refused join wrote %v", entries)
+	}
+	for _, call := range mac.calls {
+		if strings.HasPrefix(call, "bootstrap ") || strings.HasPrefix(call, "remove quarantine ") {
+			t.Errorf("a refused join ran %s", call)
+		}
+	}
+	requireJoinStringUnused(t, c, ns)
+
+	mac.calls = nil
+	mac.spctl = agentBin + ": accepted\n" + spctlNotarizedSource + "\n"
+	mac.agentStartsOnBootstrap(t, c, ns)
+	_, stderr, err := runMetal(t, "join", joinString, "--wait", "30s")
+	if err != nil {
+		t.Fatalf("join with a quarantined, notarized binary: %v\nstderr: %s", err, stderr)
+	}
+	if _, still := mac.quarantined[agentBin]; still {
+		t.Errorf("join left com.apple.quarantine on %s", agentBin)
+	}
+	if !strings.Contains(stderr, "removed com.apple.quarantine from "+agentBin) {
+		t.Errorf("join does not say it removed the flag: %q", stderr)
+	}
+	removed, bootstrapped := -1, -1
+	for i, call := range mac.calls {
+		switch {
+		case call == "remove quarantine "+agentBin:
+			removed = i
+		case strings.HasPrefix(call, "bootstrap "):
+			bootstrapped = i
+		}
+	}
+	if removed < 0 || bootstrapped < 0 || removed > bootstrapped {
+		t.Errorf("calls %q: want the flag removed before launchctl bootstrap", mac.calls)
+	}
+}
+
 // fakeBrew makes mac a Mac with Homebrew at prefix and the agent's formula
 // installed, whose service brew services starts as the agent.
 func (m *fakeMac) fakeBrew(t *testing.T, onStart func()) (prefix, agentBin string) {

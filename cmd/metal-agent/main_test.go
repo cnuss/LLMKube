@@ -778,6 +778,27 @@ func TestValidateModelStoreCleanup(t *testing.T) {
 	}
 }
 
+// TestValidateFlags: the agent's start checks --model-store-cleanup,
+// --memory-preemption-enabled and --keep-awake.
+func TestValidateFlags(t *testing.T) {
+	valid := AgentConfig{ModelStoreCleanup: "off", KeepAwake: "serving"}
+	if err := validateFlags(&valid); err != nil {
+		t.Errorf("valid flags: %v", err)
+	}
+	badCleanup, badPreemption, badKeepAwake := valid, valid, valid
+	badCleanup.ModelStoreCleanup = "sometimes"
+	badPreemption.MemoryPreemptionEnabled = true
+	badKeepAwake.KeepAwake = "sometimes"
+	for flagName, cfg := range map[string]*AgentConfig{
+		"--model-store-cleanup": &badCleanup, "--memory-preemption-enabled": &badPreemption,
+		"--keep-awake": &badKeepAwake,
+	} {
+		if err := validateFlags(cfg); err == nil || !strings.Contains(err.Error(), flagName) {
+			t.Errorf("bad %s: error %v, want one naming it", flagName, err)
+		}
+	}
+}
+
 // TestValidateKeepAwake: --keep-awake takes serving, always or never; an
 // empty or unknown value fails the start, naming the flag.
 func TestValidateKeepAwake(t *testing.T) {

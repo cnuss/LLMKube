@@ -494,6 +494,19 @@ func validateModelStoreCleanup(cfg *AgentConfig) error {
 	return nil
 }
 
+// validateFlags runs the checks of flags whose values the agent cannot
+// correct: --model-store-cleanup and its grace, --memory-preemption-enabled,
+// and --keep-awake.
+func validateFlags(cfg *AgentConfig) error {
+	if err := validateModelStoreCleanup(cfg); err != nil {
+		return err
+	}
+	if err := validateMemoryPreemption(cfg); err != nil {
+		return err
+	}
+	return validateKeepAwake(cfg)
+}
+
 // validateKeepAwake checks --keep-awake.
 func validateKeepAwake(cfg *AgentConfig) error {
 	switch cfg.KeepAwake {
@@ -1135,13 +1148,9 @@ func main() {
 		logger.Errorw("invalid download limit", "error", err)
 		os.Exit(1)
 	}
-	for _, validateFlags := range []func(*AgentConfig) error{
-		validateModelStoreCleanup, validateMemoryPreemption, validateKeepAwake,
-	} {
-		if err := validateFlags(cfg); err != nil {
-			logger.Errorw("invalid flag", "error", err)
-			os.Exit(1)
-		}
+	if err := validateFlags(cfg); err != nil {
+		logger.Errorw("invalid flag", "error", err)
+		os.Exit(1)
 	}
 	logger.Infow("model download cap", "maxDownloadBytes", maxDownloadBytes,
 		"downloadFreeSpaceHeadroom", downloadFreeSpaceHeadroom)

@@ -91,7 +91,6 @@ render_metal_agent() {
 class LlmkubeMetalAgent < Formula
   desc "Runs LLM inference on Apple Silicon for a Kubernetes cluster"
   homepage "https://github.com/defilantech/LLMKube"
-  version "${VERSION}"
   license "Apache-2.0"
 
   depends_on "llama.cpp"

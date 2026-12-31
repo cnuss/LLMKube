@@ -25,6 +25,9 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/defilantech/llmkube/pkg/metalnode"
 )
@@ -150,6 +153,45 @@ func TestKeepAwake_HeldFromTheStartUntilTheEngineStops(t *testing.T) {
 	}
 }
 
+// TestKeepAwake_RenamedOnceTheEngineIsStored: the assertion names the engine
+// as running from its store on, before its endpoint registers.
+func TestKeepAwake_RenamedOnceTheEngineIsStored(t *testing.T) {
+	var fake *fakePowerAssertion
+	var heldAtRegistration string
+	f := newRestartFixtureWith(t, "keep-awake-stored", &interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, isService := obj.(*corev1.Service); isService {
+				heldAtRegistration = fake.held()
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	delete(f.agent.processes, f.key)
+	fake = useFakePowerAssertion(t, f.agent, metalnode.KeepAwakeServing)
+
+	if err := f.agent.ensureProcess(context.Background(), f.isvc); err != nil {
+		t.Fatalf("ensureProcess: %v", err)
+	}
+	if want := "llmkube-metal-agent: serving 1 model"; heldAtRegistration != want {
+		t.Errorf("assertion while the endpoint registers = %q, want %q", heldAtRegistration, want)
+	}
+}
+
+// TestKeepAwake_ReleasedAfterARefusedDownload: a start refused once it began,
+// leaving no engine and no retry owed, gives the assertion back.
+func TestKeepAwake_ReleasedAfterARefusedDownload(t *testing.T) {
+	f := newRestartFixture(t, "keep-awake-refused-download")
+	delete(f.agent.processes, f.key)
+	fake := useFakePowerAssertion(t, f.agent, metalnode.KeepAwakeServing)
+	f.exec.startErr = &ModelDownloadNoSpaceError{Path: "/models", Need: 8 << 30, Headroom: 10 << 30, Free: 1 << 30}
+
+	_ = f.agent.ensureProcess(context.Background(), f.isvc)
+	want := []string{"hold llmkube-metal-agent: serving 0 models, starting 1", "release"}
+	if got := fake.recorded(); !slices.Equal(got, want) {
+		t.Errorf("assertion calls = %q, want %q", got, want)
+	}
+}
+
 // TestKeepAwake_KeptAcrossSeveralEnginesReleasedOnTheLast: each further
 // engine renames the one assertion, and only the last engine's stop releases
 // it.
@@ -206,6 +248,84 @@ func TestKeepAwake_HealthRestartKeepsTheAssertion(t *testing.T) {
 	}
 	if slices.Contains(fake.recorded(), "release") {
 		t.Errorf("assertion calls = %q, want no release", fake.recorded())
+	}
+}
+
+// TestKeepAwake_FailedRestartKeepsTheAssertion: a health restart whose start
+// fails is retried, and the assertion stays held for the retry.
+func TestKeepAwake_FailedRestartKeepsTheAssertion(t *testing.T) {
+	f := newRestartFixture(t, "keep-awake-failed-restart")
+	fake := useFakePowerAssertion(t, f.agent, metalnode.KeepAwakeServing)
+	f.agent.updateKeepAwake()
+
+	f.failFirstRestart(t)
+	if got, want := fake.held(), "llmkube-metal-agent: serving 0 models, starting 1"; got != want {
+		t.Errorf("assertion after the failed restart = %q, want %q", got, want)
+	}
+	if slices.Contains(fake.recorded(), "release") {
+		t.Errorf("assertion calls = %q, want no release", fake.recorded())
+	}
+}
+
+// TestKeepAwake_ReleasedWhenAServiceOwedARestartIsDeleted: deleting a service
+// whose engine the health monitor stopped cancels its restart and releases
+// the assertion.
+func TestKeepAwake_ReleasedWhenAServiceOwedARestartIsDeleted(t *testing.T) {
+	f := newRestartFixture(t, "keep-awake-restart-deleted")
+	fake := useFakePowerAssertion(t, f.agent, metalnode.KeepAwakeServing)
+	f.agent.updateKeepAwake()
+
+	f.probe(DefaultHealthFailureThreshold)
+	_ = f.agent.deleteProcess(context.Background(), f.key)
+	if got := fake.held(); got != "" {
+		t.Errorf("assertion after the delete = %q, want released", got)
+	}
+}
+
+// TestKeepAwake_ReleasedWhenDeletedWhileTheUnhealthyEngineStops: a delete
+// handled while the health monitor stops the engine leaves no restart, and
+// the assertion is released once the stop returns.
+func TestKeepAwake_ReleasedWhenDeletedWhileTheUnhealthyEngineStops(t *testing.T) {
+	f := newRestartFixture(t, "keep-awake-delete-stopping")
+	fake := useFakePowerAssertion(t, f.agent, metalnode.KeepAwakeServing)
+	f.agent.updateKeepAwake()
+	f.exec.onStop = func() {
+		deleted := InferenceServiceEvent{Type: EventTypeDeleted, InferenceService: f.isvc}
+		if err := f.agent.handleEvent(context.Background(), deleted); err != nil {
+			t.Errorf("handleEvent(DELETED): %v", err)
+		}
+	}
+
+	f.probe(DefaultHealthFailureThreshold)
+	if got := fake.held(); got != "" {
+		t.Errorf("assertion after the delete during the stop = %q, want released", got)
+	}
+}
+
+// TestKeepAwake_HeartbeatUpdatesTheAssertion: a change no update call
+// follows is picked up by the heartbeat loop.
+func TestKeepAwake_HeartbeatUpdatesTheAssertion(t *testing.T) {
+	f := newRestartFixture(t, "keep-awake-heartbeat")
+	fake := useFakePowerAssertion(t, f.agent, metalnode.KeepAwakeServing)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.agent.runHeartbeatLoop(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+
+	f.agent.wakeHeartbeat()
+	want := "llmkube-metal-agent: serving 1 model"
+	deadline := time.Now().Add(5 * time.Second)
+	for fake.held() != want && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := fake.held(); got != want {
+		t.Errorf("assertion after a heartbeat = %q, want %q", got, want)
 	}
 }
 
