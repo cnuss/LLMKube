@@ -100,6 +100,9 @@ func (e *VMExecutor) StartProcess(ctx context.Context, config ExecutorConfig) (*
 	if err != nil {
 		return nil, fmt.Errorf("failed to ensure model: %w", err)
 	}
+	if err := readmitWithModelHeader(ctx, &config); err != nil {
+		return nil, err
+	}
 	modelPath := staged.PrimaryPath
 	share := vmModelShareFor(staged)
 	kernelPath, err := e.kernel.EnsureExtracted(e.kernelDir)

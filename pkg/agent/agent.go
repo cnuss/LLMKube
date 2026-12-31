@@ -1919,6 +1919,8 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	cfg.SpecHash = desiredHash
 	cfg.ModelWeightsDigest = modelWeightsDigest(model)
 	cfg.ContainerMemoryLimitBytes = a.containerMemoryLimitBytes(isvc, admittedEstimate.TotalBytes)
+	cfg.ReadmitWithModelHeader = a.modelHeaderReadmission(isvc, model, cacheTypeK, cacheTypeV,
+		&admittedEstimate, &admittedContextSize)
 	ns, name := isvc.Namespace, isvc.Name
 	cfg.OnSpawned = a.recordOnSpawn(ns, name, runtime)
 	// A start that fails after the provisional record was written leaves no
@@ -3251,7 +3253,7 @@ func (a *MetalAgent) estimateModelMemory(
 			RecurrentStateBytes: recurrentState,
 		})
 	estimate.ContextCheckpointBytes = shape.contextCheckpointBytes(cacheTypeK, cacheTypeV)
-	if notCounted != "" && contextSize > defaultContextSize {
+	if notCounted != "" {
 		estimate.KVCacheNotCounted = notCounted
 		if a.ggufShapes.warnOnce(model.Namespace + "/" + model.Name + ": " + notCounted) {
 			a.logger.Warnw("memory estimate does not count the KV cache: no attention shape for the model",

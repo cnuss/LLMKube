@@ -56,6 +56,41 @@ func (a *MetalAgent) admissionEstimate(
 	return a.withVMGuestMemory(estimate, isvc), contextSize, nil
 }
 
+// modelHeaderReadmission is the ExecutorConfig.ReadmitWithModelHeader of a
+// start admitted with admittedEstimate, or nil when that estimate counts the
+// KV cache. It runs checkMemoryAdmission again, which reads the attention
+// shape from the staged file's GGUF header, and stores the estimate and
+// context size it admits the start with in admittedEstimate and
+// admittedContextSize.
+func (a *MetalAgent) modelHeaderReadmission(
+	isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model, cacheTypeK, cacheTypeV string,
+	admittedEstimate *MemoryEstimate, admittedContextSize *int,
+) func(context.Context, *ExecutorConfig) error {
+	if admittedEstimate.KVCacheNotCounted == "" {
+		return nil
+	}
+	return func(ctx context.Context, config *ExecutorConfig) error {
+		uncountedEstimate := *admittedEstimate
+		estimate, contextSize, err := a.checkMemoryAdmission(ctx, isvc, model, *admittedContextSize,
+			cacheTypeK, cacheTypeV)
+		if err != nil {
+			return err
+		}
+		a.logger.Infow("re-estimated a start's memory charge from the staged model's GGUF header",
+			"namespace", isvc.Namespace, "name", isvc.Name,
+			"previousEstimate", formatMemory(uncountedEstimate.TotalBytes),
+			"estimate", formatMemory(estimate.TotalBytes), "kvCache", kvCacheLogValue(estimate))
+		*admittedEstimate, *admittedContextSize = estimate, contextSize
+		config.AdmittedMemoryBytes = estimate.TotalBytes
+		config.PromptMemory = nil
+		if limits, ok := a.nativePromptMemoryLimits(isvc, estimate); ok {
+			config.PromptMemory = &limits
+		}
+		config.ContainerMemoryLimitBytes = a.containerMemoryLimitBytes(isvc, estimate.TotalBytes)
+		return nil
+	}
+}
+
 // admissionBudget is the budget an estimate is measured against, resolved from
 // the Model and this host exactly as a fresh admission resolves it.
 type admissionBudget struct {

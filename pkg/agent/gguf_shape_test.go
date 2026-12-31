@@ -323,9 +323,9 @@ func TestEstimateModelMemory_StoreSlotSymlinkIsNotFollowed(t *testing.T) {
 }
 
 // When no shape can be found the estimate is the file-size heuristic as
-// before, and above the default context it says why the KV cache is not in
-// it. At the default context it says nothing.
-func TestEstimateModelMemory_NoShapeReportsWhyAboveDefaultContext(t *testing.T) {
+// before, and at any context, the default one included, it says why the KV
+// cache is not in it.
+func TestEstimateModelMemory_NoShapeReportsWhy(t *testing.T) {
 	dir := t.TempDir()
 	mlxDir := filepath.Join(dir, "Qwen3-32B-4bit")
 	if err := os.MkdirAll(mlxDir, 0o700); err != nil {
@@ -374,9 +374,9 @@ func TestEstimateModelMemory_NoShapeReportsWhyAboveDefaultContext(t *testing.T) 
 			if err != nil {
 				t.Fatalf("estimateModelMemory at the default context: %v", err)
 			}
-			if atDefault.KVCacheNotCounted != "" {
-				t.Errorf("at --ctx-size %d KVCacheNotCounted = %q, want empty", defaultContextSize,
-					atDefault.KVCacheNotCounted)
+			if !strings.Contains(atDefault.KVCacheNotCounted, tt.want) {
+				t.Errorf("at --ctx-size %d KVCacheNotCounted = %q, want it to contain %q", defaultContextSize,
+					atDefault.KVCacheNotCounted, tt.want)
 			}
 		})
 	}

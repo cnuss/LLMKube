@@ -211,6 +211,14 @@ type ExecutorConfig struct {
 	// (nativePromptMemoryLimits); nil passes neither.
 	PromptMemory *promptMemoryLimits
 
+	// ReadmitWithModelHeader, when set, re-runs memory admission once the
+	// model is staged, before the engine starts: admission sized the start
+	// without the model's attention shape, which the staged file's GGUF header
+	// gives. It updates config's admitted charge; its error fails the start
+	// with the refusal admission already reported. The llama.cpp executors
+	// (MetalExecutor and VMExecutor) call it.
+	ReadmitWithModelHeader func(ctx context.Context, config *ExecutorConfig) error
+
 	// metalRuntimeEngine is what the MetalRuntime executor records about the
 	// engine it is starting, for the provisional record.
 	metalRuntimeEngine *metalRuntimeEngine
@@ -431,6 +439,9 @@ func (e *MetalExecutor) StartProcess(ctx context.Context, config ExecutorConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to ensure model: %w", err)
 	}
+	if err := readmitWithModelHeader(ctx, &config); err != nil {
+		return nil, err
+	}
 	modelPath := staged.PrimaryPath
 	config.MmprojPath = staged.MmprojPath
 
@@ -516,6 +527,30 @@ func (e *MetalExecutor) StopProcess(pid int) error {
 func (e *MetalExecutor) processLogPath(namespace, name string) string {
 	return filepath.Join(e.modelStorePath, fmt.Sprintf("llama-server-%s-%s.log", namespace, name))
 }
+
+// readmitWithModelHeader runs config.ReadmitWithModelHeader, when set, and
+// wraps its error as a *ModelHeaderReadmissionError.
+func readmitWithModelHeader(ctx context.Context, config *ExecutorConfig) error {
+	if config.ReadmitWithModelHeader == nil {
+		return nil
+	}
+	if err := config.ReadmitWithModelHeader(ctx, config); err != nil {
+		return &ModelHeaderReadmissionError{Err: err}
+	}
+	return nil
+}
+
+// ModelHeaderReadmissionError is the refusal or failure of the memory
+// admission re-run with the staged model's GGUF header
+// (ExecutorConfig.ReadmitWithModelHeader). Admission has already reported it
+// on the InferenceService.
+type ModelHeaderReadmissionError struct {
+	Err error
+}
+
+func (e *ModelHeaderReadmissionError) Error() string { return e.Err.Error() }
+
+func (e *ModelHeaderReadmissionError) Unwrap() error { return e.Err }
 
 // ensureRecordedModel is ensureModel plus the download records the model store
 // cleanup works from. The claim comes first, so a cleanup pass that already

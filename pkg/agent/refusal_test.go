@@ -61,13 +61,25 @@ type recordingExecutor struct {
 	onStop func()
 	// stopGrace is the grace period of the last stopChildWithin.
 	stopGrace time.Duration
+	// stageModel, when set, stands in for a llama.cpp executor's model
+	// staging: it runs, then cfg.ReadmitWithModelHeader runs as those
+	// executors run it.
+	stageModel func()
 }
 
-func (e *recordingExecutor) StartProcess(_ context.Context, cfg ExecutorConfig) (*ManagedProcess, error) {
+func (e *recordingExecutor) StartProcess(ctx context.Context, cfg ExecutorConfig) (*ManagedProcess, error) {
 	e.starts++
 	e.lastCfg = cfg
 	if e.onStart != nil {
 		e.onStart()
+	}
+	if e.stageModel != nil {
+		e.stageModel()
+		err := readmitWithModelHeader(ctx, &cfg)
+		e.lastCfg = cfg
+		if err != nil {
+			return nil, err
+		}
 	}
 	if e.startErr != nil {
 		return nil, e.startErr
