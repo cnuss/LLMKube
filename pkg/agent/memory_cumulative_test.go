@@ -24,6 +24,8 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -386,5 +388,37 @@ func TestCheckMemoryAdmission_OnePoolWithoutCgroupLimit(t *testing.T) {
 				t.Errorf("budget gauge = %v, want %d", got, uint64(cumulativeBudget))
 			}
 		})
+	}
+}
+
+// The pass log reports the memory left after this admission: the budget
+// shared with the running engines, less what they hold and this estimate.
+func TestCheckMemoryAdmission_PassLogReportsFreeAfterAdmission(t *testing.T) {
+	isvc := cumulativeISVC("second")
+	core, logs := observer.New(zap.InfoLevel)
+	a, _ := newCumulativeAgent(t, MetalAgentConfig{Logger: zap.New(core).Sugar()}, isvc)
+	a.processes["default/first"] = &ManagedProcess{Name: "first", Namespace: "default", AdmittedBytes: gib(8)}
+
+	if _, _, err := a.checkMemoryAdmission(context.Background(), isvc, sizedModel("3.0 GiB"), 2048, "", ""); err != nil {
+		t.Fatalf("checkMemoryAdmission: %v", err)
+	}
+	passed := logs.FilterMessage("memory check passed").All()
+	if len(passed) != 1 {
+		t.Fatalf("got %d pass logs, want 1: %v", len(passed), logs.All())
+	}
+	fields := passed[0].ContextMap()
+	for field, want := range map[string]string{
+		"estimate":           "4.1 GB",
+		"budget":             "48.0 GB",
+		"sharedBudget":       "48.0 GB",
+		"committed":          "8.0 GB",
+		"freeAfterAdmission": "35.9 GB",
+	} {
+		if got := fields[field]; got != want {
+			t.Errorf("%s = %v, want %s", field, got, want)
+		}
+	}
+	if _, logged := fields["headroom"]; logged {
+		t.Errorf("pass log has a headroom field: %v", fields)
 	}
 }

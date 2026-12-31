@@ -132,7 +132,6 @@ type MemoryBudget struct {
 	TotalBytes    uint64
 	BudgetBytes   uint64
 	EstimateBytes uint64
-	HeadroomBytes uint64
 }
 
 // engineOverheadBytes is the fixed 512 MiB an estimate adds for an engine's
@@ -451,17 +450,11 @@ func CheckMemoryBudget(provider MemoryProvider, estimate MemoryEstimate, fractio
 	budget := uint64(float64(total) * fraction)
 	fits := estimate.TotalBytes <= budget
 
-	var headroom uint64
-	if fits {
-		headroom = budget - estimate.TotalBytes
-	}
-
 	return &MemoryBudget{
 		Fits:          fits,
 		TotalBytes:    total,
 		BudgetBytes:   budget,
 		EstimateBytes: estimate.TotalBytes,
-		HeadroomBytes: headroom,
 	}, nil
 }
 
@@ -662,16 +655,10 @@ func ResolveMemoryBudget(hardware *inferencev1alpha1.HardwareSpec, agentFraction
 func CheckMemoryBudgetAbsolute(budgetBytes uint64, estimate MemoryEstimate) *MemoryBudget {
 	fits := estimate.TotalBytes <= budgetBytes
 
-	var headroom uint64
-	if fits {
-		headroom = budgetBytes - estimate.TotalBytes
-	}
-
 	return &MemoryBudget{
 		Fits:          fits,
 		TotalBytes:    0, // not applicable for absolute budgets
 		BudgetBytes:   budgetBytes,
 		EstimateBytes: estimate.TotalBytes,
-		HeadroomBytes: headroom,
 	}
 }

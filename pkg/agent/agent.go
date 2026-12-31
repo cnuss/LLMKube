@@ -2905,6 +2905,7 @@ func (a *MetalAgent) checkMemoryAdmission(
 	key := types.NamespacedName{Namespace: isvc.Namespace, Name: isvc.Name}.String()
 	a.mu.Lock()
 	fit := a.fitAdmissionLocked(key, b, estimate)
+	admittedFit := fit
 	var victims []preemptionVictim
 	if !fit.fits {
 		victims = a.preemptForAdmissionLocked(key, isvc.Spec.Priority, b, estimate)
@@ -2913,6 +2914,11 @@ func (a *MetalAgent) checkMemoryAdmission(
 			return MemoryEstimate{}, contextSize,
 				a.refuseInsufficientMemory(ctx, isvc, fit.message+kvNotCountedNote(estimate, contextSize), fit.logKV...)
 		}
+		preempted := make(map[string]bool, len(victims))
+		for _, v := range victims {
+			preempted[v.key] = true
+		}
+		admittedFit = a.fitAdmissionWithoutLocked(func(k string) bool { return k == key || preempted[k] }, b, estimate)
 	}
 	a.reservedMemory[key] = memoryReservation{bytes: estimate.TotalBytes, hostWide: b.hostWide}
 	a.updateCommittedMetricLocked()
@@ -2930,8 +2936,9 @@ func (a *MetalAgent) checkMemoryAdmission(
 		"estimate", formatMemory(b.budget.EstimateBytes),
 		"kvCache", kvCacheLogValue(estimate),
 		"budget", formatMemory(b.budget.BudgetBytes),
-		"headroom", formatMemory(b.budget.HeadroomBytes),
-		"committed", formatMemory(fit.committed),
+		"sharedBudget", formatMemory(admittedFit.sharedBudget),
+		"committed", formatMemory(admittedFit.committed),
+		"freeAfterAdmission", formatMemory(admittedFit.freeAfterAdmissionBytes),
 		"source", b.resolved.Source,
 	)
 
