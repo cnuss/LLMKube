@@ -180,7 +180,8 @@ func TestEngineMemoryLimit_ServiceOverride(t *testing.T) {
 }
 
 // The limit skips an engine whose charge it cannot trust: none, or an adopted
-// engine's recorded charge before its re-estimate, and the shared daemons.
+// engine's recorded charge before its re-estimate, and a model in a shared
+// daemon, whose footprint is not one model's.
 func TestEngineMemoryLimit_SkipsEnginesWithoutACharge(t *testing.T) {
 	samplesPastWindow := int(DefaultEngineMemoryLimitWindow/engineMemoryLimitSampleInterval) + 2
 	for _, tc := range []struct {
@@ -189,7 +190,12 @@ func TestEngineMemoryLimit_SkipsEnginesWithoutACharge(t *testing.T) {
 	}{
 		{"no charge", func(p *ManagedProcess) { p.AdmittedBytes = 0 }},
 		{"adopted, not re-estimated", func(p *ManagedProcess) { p.Adopted = true }},
-		{"shared daemon", func(p *ManagedProcess) { p.ModelID = "qwen3:8b"; p.Runtime = runtimeOllama }},
+		{"Ollama model", func(p *ManagedProcess) { p.ModelID = "qwen3:8b"; p.Runtime = runtimeOllama }},
+		{"oMLX model", func(p *ManagedProcess) { p.ModelID = "qwen3-8b"; p.Runtime = runtimeOMLX }},
+		{"daemon MetalRuntime model", func(p *ManagedProcess) {
+			p.ModelID = "qwen3-8b"
+			p.MetalRuntime = &metalRuntimeEngine{Name: "laya-daemon", Daemon: true}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEngineMemoryLimitFixture(t, "limit-skip", 4<<30)
@@ -263,5 +269,36 @@ func TestEngineMemoryLimit_SpecEditReachesTheRunningEngine(t *testing.T) {
 	edited.Spec.EngineMemoryLimit.Disabled = false
 	if f.tracked().EngineMemoryLimit.Disabled != true {
 		t.Error("the engine's override aliases the InferenceService's: want a copy")
+	}
+}
+
+// An engine whose process the agent owns is limited whatever model ID it
+// serves under: a native MetalRuntime engine, mlx-server, TensorFold and
+// vllm-swift all set one.
+func TestEngineMemoryLimit_LimitsOwnedEnginesWithAModelID(t *testing.T) {
+	samplesPastWindow := int(DefaultEngineMemoryLimitWindow/engineMemoryLimitSampleInterval) + 2
+	for _, tc := range []struct {
+		name   string
+		mutate func(p *ManagedProcess)
+	}{
+		{"native MetalRuntime engine", func(p *ManagedProcess) {
+			p.ModelID = "qwen3-8b"
+			p.MetalRuntime = &metalRuntimeEngine{Name: "laya"}
+		}},
+		{"mlx-server", func(p *ManagedProcess) { p.ModelID = "qwen3-8b"; p.Runtime = runtimeMLXServer }},
+		{"TensorFold", func(p *ManagedProcess) { p.ModelID = "qwen3-8b"; p.Runtime = runtimeTensorFold }},
+		{"vllm-swift", func(p *ManagedProcess) { p.ModelID = "qwen3-8b"; p.Runtime = runtimeVLLMSwift }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEngineMemoryLimitFixture(t, "limit-owned", 4<<30)
+			tc.mutate(f.tracked())
+			f.sampleFootprint(samplesPastWindow, 40<<30)
+			if p := f.tracked(); p != nil {
+				t.Fatalf("engine PID %d still tracked at 40 GiB over its 6 GiB limit, want it stopped for restart", p.PID)
+			}
+			if len(f.eventMessages(EventReasonEngineMemoryLimitExceeded)) != 1 {
+				t.Errorf("want one %s event", EventReasonEngineMemoryLimitExceeded)
+			}
+		})
 	}
 }

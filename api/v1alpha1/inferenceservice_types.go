@@ -1343,7 +1343,8 @@ type InferenceServiceSpec struct {
 	// applies the agent's --engine-memory-limit-factor.
 	//
 	// Has no effect when the agent's window is 0 or its memory watchdog is
-	// off, or for the shared oMLX and Ollama daemons.
+	// off, or for a model in a shared daemon (oMLX, Ollama, a MetalRuntime
+	// with spec.daemon).
 	// +optional
 	EngineMemoryLimit *EngineMemoryLimitSpec `json:"engineMemoryLimit,omitempty"`
 
