@@ -28,8 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
-	"github.com/defilantech/llmkube/pkg/vm"
-	"github.com/defilantech/llmkube/pkg/vm/guestrun"
+	"github.com/defilantech/llmkube/internal/vz"
+	"github.com/defilantech/llmkube/internal/vz/guestrun"
 )
 
 func TestVMGuestMemoryMonitor(t *testing.T) {
@@ -43,7 +43,7 @@ func TestVMGuestMemoryMonitor(t *testing.T) {
 	}
 	report := func(available uint64, at time.Time) {
 		t.Helper()
-		if err := vm.WriteGuestMemoryRecord(stateDir, vm.GuestMemoryRecord{GuestMemory: guestrun.GuestMemory{
+		if err := vz.WriteGuestMemoryRecord(stateDir, vz.GuestMemoryRecord{GuestMemory: guestrun.GuestMemory{
 			TotalBytes: 3800 << 20, AvailableBytes: available, ShmemBytes: 800 << 20, EngineRSSBytes: 400 << 20,
 		}, ReportedAt: at}); err != nil {
 			t.Fatal(err)
@@ -114,7 +114,7 @@ func TestVMGuestMemoryLowThreshold(t *testing.T) {
 		{1024 << 20, 200 << 20, true},  // under the 256 MiB floor
 		{1024 << 20, 300 << 20, false}, // over both
 	} {
-		got := vmGuestMemoryLow(vm.GuestMemoryRecord{GuestMemory: guestrun.GuestMemory{
+		got := vmGuestMemoryLow(vz.GuestMemoryRecord{GuestMemory: guestrun.GuestMemory{
 			TotalBytes: c.total, AvailableBytes: c.available}})
 		if got != c.want {
 			t.Errorf("low(%d of %d) = %t, want %t", c.available, c.total, got, c.want)

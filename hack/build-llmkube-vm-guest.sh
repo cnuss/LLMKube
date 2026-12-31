@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds what spec.executor vz runs inside the VM, from pkg/vm/guest:
+# Builds what spec.executor vz runs inside the VM, from internal/vz/guest:
 #
 #   hack/build-llmkube-vm-guest.sh kernel <output file>
 #       The guest kernel: apple/containerization's arm64 config at
@@ -17,12 +17,12 @@
 #       The host half of llama.cpp's API Remoting for upstream llama.cpp
 #       images: libggml-base, libggml-metal and libggml-virtgpu-backend,
 #       darwin/arm64 dylibs at enginecontainer.LlamaCppRevision with
-#       pkg/vm/guest/apir/*.patch, which the
+#       internal/vz/guest/apir/*.patch, which the
 #       Metal GPU device loads. Runs on macOS with cmake and Xcode's command
 #       line tools.
 #   hack/build-llmkube-vm-guest.sh apir-guest <output dir>
 #       The guest half: libggml-virtgpu.so at the same revision with
-#       pkg/vm/guest/apir/*.patch, built with GGML_BACKEND_DL as upstream's
+#       internal/vz/guest/apir/*.patch, built with GGML_BACKEND_DL as upstream's
 #       images are, and the libdrm.so.2 it needs, in a linux/arm64 Ubuntu
 #       24.04 container (the images' base).
 #
@@ -35,7 +35,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-guest="$repo_root/pkg/vm/guest"
+guest="$repo_root/internal/vz/guest"
 containerization_version=0.54.0
 
 usage() {
@@ -66,7 +66,7 @@ print_build_record() {
   printf '{"version":"%s","revision":"%s"}\n' "$(go_constant LlamaCppBuild)" "$(go_constant LlamaCppRevision)"
 }
 
-# apply_apir_patches applies pkg/vm/guest/apir/*.patch to the llama.cpp
+# apply_apir_patches applies internal/vz/guest/apir/*.patch to the llama.cpp
 # checkout in dir: both halves build from the same patched tree.
 apply_apir_patches() {
   local patch

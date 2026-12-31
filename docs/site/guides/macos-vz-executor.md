@@ -23,18 +23,67 @@ nothing else to install.
 
 ## Requirements
 
-- An Apple silicon Mac on macOS 27 or later. On an older macOS a VM service
-  fails to start, and its status says macOS 27 is needed.
-- A darwin/arm64 release of the Metal agent, which carries the VM's kernel and
-  init and is signed with the `com.apple.security.virtualization` and
+The native executor stays the default; `executor: vz` is opt-in per service
+and per Mac.
+
+- An Apple silicon Mac on macOS 27 or later, where Virtualization.framework
+  is supported.
+- A darwin/arm64 release of the Metal agent, which carries the VM's kernel,
+  init and API Remoting libraries and is signed with the
+  `com.apple.security.virtualization` and
   `com.apple.security.cs.disable-library-validation` entitlements (see
   [The Metal GPU](#the-metal-gpu)).
-  An agent built without them refuses VM services with the
-  `ExecutorNotAvailable` status.
 - The agent started with `--enable-experimental-vz`. Without it, VM services
-  are refused with `ExecutorNotAvailable`.
+  are refused with `ExecutorNotAvailable`, and the agent loads neither
+  Virtualization.framework nor Security.framework, so it runs as before on
+  any macOS and any build.
 - A Model with `hardware.accelerator: metal`. The operator refuses
   `executor: vz` on any other Model, at admission and at reconcile.
+- llama.cpp as the service's runtime. Other runtimes have no VM image and
+  are refused with `ExecutorNotAvailable`.
+
+### The preflight
+
+With `--enable-experimental-vz` the agent checks, when it starts, that the Mac
+and its own binary can run a VM:
+
+| Check | Passes when |
+|-------|-------------|
+| `platform` | the agent is the darwin/arm64 build |
+| `macOS version` | `sysctl kern.osproductversion` is 27 or later (the Metal GPU device is a `VZCustomVirtioDevice`) |
+| `Virtualization.framework` | `+[VZVirtualMachine isSupported]` is true |
+| `virtualization entitlement` | the running agent binary is signed with `com.apple.security.virtualization` |
+| `VM payload` | the binary carries the guest kernel, the guest init and both API Remoting halves |
+
+Off darwin/arm64 only the platform check runs. When any check fails the agent
+logs one warning, `vz executor unavailable: the vz preflight failed`, whose
+`failedChecks` names each failed check, and does not offer vz. It keeps
+serving native engines. A service with `executor: vz` is refused with
+`ExecutorNotAvailable`, and its status message carries the same checks:
+
+```text
+spec.executor vz is unavailable on this host: the metal-agent's vz preflight
+failed: macOS version: 26.6.1, not 27 or later (the Metal GPU device is a
+VZCustomVirtioDevice)
+```
+
+Run the same checks yourself with the agent binary; it prints each failed
+check and exits 1, or prints `vz preflight passed`:
+
+```bash
+llmkube-metal-agent vz-preflight
+```
+
+`llmkube metal join` runs it before it uses the join string when the agent
+gets `--enable-experimental-vz` (`--agent-arg enable-experimental-vz`, or
+the flag kept from the LaunchAgent or config file of an earlier join), and
+refuses the join with the failed checks. An agent binary older than the
+preflight has no `vz-preflight`; join says so and goes on.
+
+The agent runs the preflight once, at start. VMs a previous agent started
+are adopted from their records whatever its result: they keep serving
+until their spec changes or they stop, and the next start of such a
+service is refused while the preflight fails.
 
 ## Run a service in a VM
 
@@ -86,13 +135,13 @@ backend, ggml-virtgpu. The image stays as published:
 
 The agent builds both halves with patches of its own. The guest's
 `libggml-virtgpu.so` carries
-`pkg/vm/guest/apir/ggml-virtgpu-get-alloc-size.patch`. Unpatched at b11854,
+`internal/vz/guest/apir/ggml-virtgpu-get-alloc-size.patch`. Unpatched at b11854,
 the backend reserves only a graph tensor's own size, while ggml-metal's flash
 attention writes per-workgroup results past it. For a prompt whose first
 batch is under 20 tokens that overwrote other tensors, and the answer came
 out wrong. The patched backend asks the host for every tensor's size. The
 host library carries one too,
-`pkg/vm/guest/apir/ggml-virtgpu-backend-free-dispatch-contexts.patch`:
+`internal/vz/guest/apir/ggml-virtgpu-backend-free-dispatch-contexts.patch`:
 unpatched, it kept the ggml context it decodes each graph and tensor into,
 about 1.6 MB per graph for a 9B model, so the VM process grew with every
 token. The image is unchanged.
@@ -123,7 +172,7 @@ They are extracted by sha256 into the agent's private state directory and
 checked before every start. The hardened runtime's library validation
 accepts only libraries signed by the agent's own team, so the agent carries
 `com.apple.security.cs.disable-library-validation`. Release and
-`make build-metal-agent-vm` builds sign it in from `pkg/vm/vz.entitlements`.
+`make build-metal-agent-vm` builds sign it in from `internal/vz/vz.entitlements`.
 
 One GPU context per VM: llama.cpp's host library keeps its Metal backend in
 process globals and cannot load twice. That fits one engine per VM. An
@@ -247,4 +296,4 @@ default).
 
 The VM's GPU device is a Go port of
 [metal-virtio](https://github.com/Defilan/metal-virtio) (Apache-2.0); its
-notice is in `pkg/vm/NOTICE`.
+notice is in `internal/vz/NOTICE`.

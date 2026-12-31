@@ -19,12 +19,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
-	"github.com/defilantech/llmkube/pkg/vm"
+	"github.com/defilantech/llmkube/internal/vz"
 )
 
 // vmEnginePID is the VM process of an adopted vz engine; its VirtualMachine
@@ -102,7 +105,7 @@ func TestAdopt_VMEngineGuestMemoryCounted(t *testing.T) {
 			in := adoptInspector{
 				tokens: map[int]string{vmEnginePID: "t1"},
 				exes:   map[int]string{vmEnginePID: vmAgentExecutable},
-				argv:   map[int][]string{vmEnginePID: {vmAgentExecutable, vm.Command, "--image-store"}},
+				argv:   map[int][]string{vmEnginePID: {vmAgentExecutable, vz.Command, "--image-store"}},
 			}
 			a, _ := newAdoptAgent(t, in, true, map[int]bool{vmEnginePID: true})
 			writeVMEngineRecord(t, a, recordsExecutor)
@@ -116,6 +119,39 @@ func TestAdopt_VMEngineGuestMemoryCounted(t *testing.T) {
 					stats.TotalFootprint/gibibyte, stats.UnattributedVMs)
 			}
 		})
+	}
+}
+
+// TestAdopt_VMEngineAfterAFailedPreflight: an agent whose vz preflight fails
+// at start still adopts the VM engine a previous agent started, and signals
+// the VM process no stop signal.
+func TestAdopt_VMEngineAfterAFailedPreflight(t *testing.T) {
+	in := adoptInspector{
+		tokens: map[int]string{vmEnginePID: "t1"},
+		exes:   map[int]string{vmEnginePID: vmAgentExecutable},
+		argv:   map[int][]string{vmEnginePID: {vmAgentExecutable, vz.Command, "--image-store"}},
+	}
+	a, sent := newAdoptAgent(t, in, true, map[int]bool{vmEnginePID: true})
+	a.config.EnableExperimentalVZ = true
+	a.vzPreflightProbes = passingVZPreflightProbes()
+	a.vzPreflightProbes.MacOSProductVersion = func() (string, error) { return "26.6.1", nil }
+	a.buildVMExecutor()
+	if a.vmExecutor != nil {
+		t.Fatalf("executor %v after a failed preflight, want none", a.vmExecutor)
+	}
+	writeVMEngineRecord(t, a, true)
+
+	if adopted := a.adoptEngines(context.Background()); !adopted["default/svc"] {
+		t.Fatalf("adopted = %v, want the VM engine adopted", adopted)
+	}
+	if p := a.processes["default/svc"]; p == nil || p.Executor != inferencev1alpha1.ExecutorVZ {
+		t.Fatalf("adopted process = %+v, want executor %q", p, inferencev1alpha1.ExecutorVZ)
+	}
+	for _, signal := range *sent {
+		if strings.HasSuffix(signal, fmt.Sprintf(":%d", syscall.SIGTERM)) ||
+			strings.HasSuffix(signal, fmt.Sprintf(":%d", syscall.SIGKILL)) {
+			t.Errorf("signals sent = %q, want no stop signal", *sent)
+		}
 	}
 }
 

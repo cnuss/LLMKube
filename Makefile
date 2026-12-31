@@ -447,8 +447,8 @@ build-metal-agent: fmt vet ## Build Metal agent for macOS (requires macOS).
 
 # LLMKUBE_VM_PAYLOAD is where the darwin/arm64 agent's llmkube_vm_embed build
 # embeds the VM guest kernel and init and the API Remoting libraries from
-# (pkg/vm/payload_embed.go). Generated, never committed.
-LLMKUBE_VM_PAYLOAD ?= pkg/vm/payload
+# (internal/vz/payload_embed.go). Generated, never committed.
+LLMKUBE_VM_PAYLOAD ?= internal/vz/payload
 # LLMKUBE_VM_KERNEL is the guest kernel make vm-payload embeds.
 LLMKUBE_VM_KERNEL ?= bin/llmkube-vm-kernel
 # LLMKUBE_VM_APIR_HOST and LLMKUBE_VM_APIR_GUEST are the two halves of
@@ -488,7 +488,7 @@ vm-payload: ## Stage the VM guest init, $(LLMKUBE_VM_KERNEL) and the API Remotin
 			{ echo "$$half is not from enginecontainer.LlamaCppRevision's build: rebuild it" >&2; exit 1; }; \
 	done
 	mkdir -p bin $(LLMKUBE_VM_PAYLOAD)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/llmkube-vm-init ./pkg/vm/guestinit
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/llmkube-vm-init ./internal/vz/guestinit
 	gzip -9 -n -c bin/llmkube-vm-init > $(LLMKUBE_VM_PAYLOAD)/llmkube-vm-init.gz
 	gzip -9 -n -c $(LLMKUBE_VM_KERNEL) > $(LLMKUBE_VM_PAYLOAD)/llmkube-vm-kernel.gz
 	rm -rf $(LLMKUBE_VM_PAYLOAD)/apir
@@ -498,13 +498,13 @@ vm-payload: ## Stage the VM guest init, $(LLMKUBE_VM_KERNEL) and the API Remotin
 	for f in $(LLMKUBE_VM_APIR_GUEST_FILES); do gzip -9 -n -c $(LLMKUBE_VM_APIR_GUEST)/$$f > $(LLMKUBE_VM_PAYLOAD)/apir/guest/$$f.gz; done
 
 .PHONY: build-metal-agent-vm
-build-metal-agent-vm: vm-payload ## Build the darwin/arm64 Metal agent with the VM guest embedded, ad-hoc signed with pkg/vm/vz.entitlements (requires macOS).
+build-metal-agent-vm: vm-payload ## Build the darwin/arm64 Metal agent with the VM guest embedded, ad-hoc signed with internal/vz/vz.entitlements (requires macOS).
 	@echo "Building Metal agent with the VM guest ($(METAL_AGENT_VERSION))..."
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
 		go build -tags llmkube_vm_embed \
 		-ldflags "-X main.Version=$(METAL_AGENT_VERSION) -X main.GitCommit=$(shell git rev-parse --short HEAD 2>/dev/null || echo unknown) -X main.BuildDate=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		-o bin/llmkube-metal-agent ./cmd/metal-agent
-	codesign --force --sign - --options runtime --entitlements pkg/vm/vz.entitlements bin/llmkube-metal-agent
+	codesign --force --sign - --options runtime --entitlements internal/vz/vz.entitlements bin/llmkube-metal-agent
 
 # LLMKUBE_METAL_AGENT_LABEL is the launchd service label for metal-agent.
 LLMKUBE_METAL_AGENT_LABEL ?= com.llmkube.metal-agent

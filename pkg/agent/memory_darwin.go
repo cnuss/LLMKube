@@ -27,7 +27,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/defilantech/llmkube/pkg/vm"
+	"github.com/defilantech/llmkube/internal/vz"
 )
 
 // DarwinMemoryProvider implements MemoryProvider for macOS using sysctl,
@@ -162,7 +162,7 @@ const virtualMachineServiceExecutable = "/System/Library/Frameworks/Virtualizati
 // VMGuestProcesses finds each VM process's VirtualMachine service by its
 // responsible process.
 func (p *DarwinMemoryProvider) VMGuestProcesses(vmPIDs []int) (map[int][]int, error) {
-	return virtualMachineServiceTable{servicePIDs: virtualMachineServicePIDs, responsiblePID: vm.ResponsiblePID}.
+	return virtualMachineServiceTable{servicePIDs: virtualMachineServicePIDs, responsiblePID: vz.ResponsiblePID}.
 		vmGuestProcesses(vmPIDs)
 }
 

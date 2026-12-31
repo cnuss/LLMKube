@@ -29,11 +29,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
-	"github.com/defilantech/llmkube/pkg/vm"
+	"github.com/defilantech/llmkube/internal/vz"
 )
 
 // A spec.executor vz engine's guest reports its memory to its VM process,
-// which records it in the VM's state directory (vm.GuestMemoryRecord). The
+// which records it in the VM's state directory (vz.GuestMemoryRecord). The
 // agent reads it: the container's own view of its memory, where the
 // watchdog sees the host's cost.
 const (
@@ -72,14 +72,14 @@ func vmServiceStateDir(vmStateDir, namespace, name string) string {
 }
 
 // vmGuestMemoryLow reports whether memory is low enough to warn about.
-func vmGuestMemoryLow(memory vm.GuestMemoryRecord) bool {
+func vmGuestMemoryLow(memory vz.GuestMemoryRecord) bool {
 	threshold := max(uint64(vmGuestMemoryLowFloorBytes), uint64(float64(memory.TotalBytes)*vmGuestMemoryLowFraction))
 	return memory.AvailableBytes < threshold
 }
 
 // vmGuestMemoryMessage describes a guest's memory for its condition and
 // event.
-func vmGuestMemoryMessage(memory vm.GuestMemoryRecord, low bool) string {
+func vmGuestMemoryMessage(memory vz.GuestMemoryRecord, low bool) string {
 	summary := fmt.Sprintf("the VM's guest has %s of %s available; the engine uses %s, tmpfs (the root "+
 		"filesystem among it) %s", formatMemory(memory.AvailableBytes), formatMemory(memory.TotalBytes),
 		formatMemory(memory.EngineRSSBytes), formatMemory(memory.ShmemBytes))
@@ -123,7 +123,7 @@ func (a *MetalAgent) sampleVMGuestMemory(ctx context.Context, now time.Time) {
 	seen := map[string]bool{}
 	for _, p := range engines {
 		key := types.NamespacedName{Namespace: p.Namespace, Name: p.Name}.String()
-		record, ok := vm.ReadGuestMemoryRecord(vmServiceStateDir(a.vmStateDir, p.Namespace, p.Name))
+		record, ok := vz.ReadGuestMemoryRecord(vmServiceStateDir(a.vmStateDir, p.Namespace, p.Name))
 		if !ok || now.Sub(record.ReportedAt) > vmGuestMemoryStaleAfter {
 			continue
 		}

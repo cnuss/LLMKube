@@ -32,12 +32,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/defilantech/llmkube/pkg/vm"
+	"github.com/defilantech/llmkube/internal/vz"
 )
 
 // fakeVMCommand writes an executable that runs script in place of the
 // agent's vm subcommand, and returns it with a fake guest kernel.
-func fakeVMCommand(t *testing.T, script string) (command string, kernel *vm.EmbeddedFile) {
+func fakeVMCommand(t *testing.T, script string) (command string, kernel *vz.EmbeddedFile) {
 	t.Helper()
 	var buf bytes.Buffer
 	w := gzip.NewWriter(&buf)
@@ -47,7 +47,7 @@ func fakeVMCommand(t *testing.T, script string) (command string, kernel *vm.Embe
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	kernel, err := vm.NewEmbeddedFile("llmkube-vm-kernel", 0o400, buf.Bytes())
+	kernel, err := vz.NewEmbeddedFile("llmkube-vm-kernel", 0o400, buf.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func vmExecutorFixture(t *testing.T, script string) (*VMExecutor, ExecutorConfig
 
 // TestVMStartProcess_CommandLine pins the agent's side of the vm subcommand's
 // contract: the subcommand, every flag in order, then the engine's args after
-// "--", and vm.ParseOptions reads back what the agent meant.
+// "--", and vz.ParseOptions reads back what the agent meant.
 func TestVMStartProcess_CommandLine(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
 	e, cfg, _ := vmExecutorFixture(t, recordCmd(`printf '%s\n' "$@"`, argsFile)+"exec sleep 60\n")
@@ -110,7 +110,7 @@ func TestVMStartProcess_CommandLine(t *testing.T) {
 
 	store := filepath.Dir(filepath.Dir(proc.ModelPath))
 	want := []string{
-		vm.Command,
+		vz.Command,
 		"--image-store", filepath.Join(store, "state", "vm", "images"),
 		"--state", filepath.Join(store, "state", "vm", "services", "ns", "isvc"),
 		"--kernel", filepath.Join(store, "state", "bin", "llmkube-vm-kernel-"+e.kernel.SHA256),
@@ -133,18 +133,18 @@ func TestVMStartProcess_CommandLine(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("vm argv:\ngot  %q\nwant %q", got, want)
 	}
-	opts, err := vm.ParseOptions(got[1:], io.Discard)
+	opts, err := vz.ParseOptions(got[1:], io.Discard)
 	if err != nil {
-		t.Fatalf("vm.ParseOptions rejects the agent's command line: %v", err)
+		t.Fatalf("vz.ParseOptions rejects the agent's command line: %v", err)
 	}
-	wantOpts := &vm.Options{
+	wantOpts := &vz.Options{
 		ImageStore:      filepath.Join(store, "state", "vm", "images"),
 		StateDir:        filepath.Join(store, "state", "vm", "services", "ns", "isvc"),
 		Kernel:          filepath.Join(store, "state", "bin", "llmkube-vm-kernel-"+e.kernel.SHA256),
 		Image:           "ghcr.io/example/llama-mtlv:1",
 		ListenAddress:   "127.0.0.1:" + strconv.Itoa(port),
 		GuestSocketPath: "/run/llmkube-engine.sock",
-		Shares:          []vm.ReadOnlyShare{{HostPath: filepath.Join(store, "m"), GuestPath: "/models"}},
+		Shares:          []vz.ReadOnlyShare{{HostPath: filepath.Join(store, "m"), GuestPath: "/models"}},
 		CPUs:            6,
 		MemoryMiB:       3072,
 		MetalGPU:        true,
@@ -155,7 +155,7 @@ func TestVMStartProcess_CommandLine(t *testing.T) {
 		Hostname:        "isvc",
 	}
 	if !reflect.DeepEqual(opts, wantOpts) {
-		t.Fatalf("vm.ParseOptions of the agent's command line:\ngot  %+v\nwant %+v", opts, wantOpts)
+		t.Fatalf("vz.ParseOptions of the agent's command line:\ngot  %+v\nwant %+v", opts, wantOpts)
 	}
 	if proc.Port != port || proc.ModelPath != filepath.Join(store, "m", "model.gguf") || !proc.Healthy {
 		t.Errorf("process = %+v, want port %d, the host model path, healthy", proc, port)
@@ -359,7 +359,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 mkdir -p "$state"
-printf 'image r is llama.cpp b1' > "$state/` + vm.ImageRefusalFileName + `"
+printf 'image r is llama.cpp b1' > "$state/` + vz.ImageRefusalFileName + `"
 exit 1
 `
 	e, cfg, _ := vmExecutorFixture(t, script)
@@ -370,7 +370,7 @@ exit 1
 	}
 
 	e, cfg, _ = vmExecutorFixture(t, "exit 1\n")
-	stale := filepath.Join(e.serviceStateDir(cfg), vm.ImageRefusalFileName)
+	stale := filepath.Join(e.serviceStateDir(cfg), vz.ImageRefusalFileName)
 	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
 		t.Fatal(err)
 	}

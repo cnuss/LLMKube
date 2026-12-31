@@ -66,9 +66,11 @@ type fakeMac struct {
 	// loaded for while it stops.
 	stopPolls int
 	stopping  int
-	// onAgent runs when leave runs the agent binary; its error is the run's.
-	onAgent func(args []string) error
-	uid     int
+	// onAgent runs when join or leave runs the agent binary; its error is the
+	// run's, and agentStderr is what the run writes to stderr.
+	onAgent     func(args []string) error
+	agentStderr string
+	uid         int
 	// noGUISession: launchctl print gui/<uid> fails, as over SSH with nobody
 	// logged in at the Mac.
 	noGUISession bool
@@ -174,12 +176,13 @@ func newFakeMac(t *testing.T) *fakeMac {
 			},
 			llamaServerPaths: []string{m.llamaServer},
 			executable:       func() (string, error) { return filepath.Join(m.home, "llmkube"), nil },
-			runAgent: func(_ context.Context, bin string, args []string, _, _ io.Writer) error {
+			runAgent: func(_ context.Context, bin string, args []string, _, stderr io.Writer) error {
 				call := "agent " + bin + " " + strings.Join(args, " ")
 				if m.loaded {
 					call += " (while the agent is loaded)"
 				}
 				m.calls = append(m.calls, call)
+				_, _ = io.WriteString(stderr, m.agentStderr)
 				if m.onAgent != nil {
 					return m.onAgent(args)
 				}

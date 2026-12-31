@@ -47,12 +47,12 @@ import (
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/internal/platform"
+	"github.com/defilantech/llmkube/internal/vz"
 	"github.com/defilantech/llmkube/pkg/agent"
 	"github.com/defilantech/llmkube/pkg/agent/policy"
 	"github.com/defilantech/llmkube/pkg/datadir"
 	"github.com/defilantech/llmkube/pkg/metaljoin"
 	"github.com/defilantech/llmkube/pkg/metalnode"
-	"github.com/defilantech/llmkube/pkg/vm"
 )
 
 var (
@@ -816,8 +816,10 @@ func runSubcommand(args []string) (int, bool) {
 		return runStopEnginesCommand(args[2:]), true
 	case agent.ProbeCommand:
 		return runProbeCommand(args[2:], os.Stderr), true
-	case vm.Command:
-		return vm.Main(args[2:]), true
+	case vz.Command:
+		return vz.Main(args[2:]), true
+	case metaljoin.VZPreflightCommand:
+		return runVZPreflightCommand(args[2:], vz.HostPreflightProbes(), os.Stdout, os.Stderr), true
 	}
 	return 0, false
 }
@@ -1036,7 +1038,8 @@ func main() {
 			"may still sleep on battery, on lid close or when asked to.")
 	flag.BoolVar(&cfg.EnableExperimentalVZ, "enable-experimental-vz", false,
 		"Run InferenceServices with spec.executor vz in a Linux VM with the Mac's Metal GPU (experimental; "+
-			"Apple silicon, macOS 27 or later). Off, they are refused.")
+			"Apple silicon, macOS 27 or later). On, a preflight at start checks the Mac and this binary, and a "+
+			"failed check leaves vz off (see llmkube-metal-agent vz-preflight). Off, they are refused.")
 	flag.BoolVar(&cfg.AllowUnsafeExtraArgs, "allow-unsafe-extra-args", false,
 		"Relax the extraArgs policy (unknown flags, stray tokens, refused non-listener flags, path checks, "+
 			"vllm-swift code-loading) for hosts whose InferenceService authors are fully trusted; flags that "+
