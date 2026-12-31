@@ -69,6 +69,7 @@ func (a *MetalAgent) adoptEngines(ctx context.Context) map[string]bool {
 			continue
 		}
 		if !keepRecord {
+			a.removeServiceAccountToken(rec.Namespace, rec.Name)
 			if err := a.engineRecords.Remove(rec.Namespace, rec.Name); err != nil {
 				a.logger.Warnw("failed to remove engine record", "key", key, "error", err)
 			}

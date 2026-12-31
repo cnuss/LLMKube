@@ -40,24 +40,25 @@ import (
 // the controller did not recognize: it cleared the status every poll and the
 // agent refused again every poll, in a loop.
 const (
-	EventReasonEndpointNameConflict          = inferencev1alpha1.ReasonEndpointNameConflict
-	EventReasonModelSourceNotAllowed         = inferencev1alpha1.ReasonModelSourceNotAllowed
-	EventReasonExtraArgsRejected             = inferencev1alpha1.ReasonExtraArgsRejected
-	EventReasonServiceNameTooLong            = inferencev1alpha1.ReasonServiceNameTooLong
-	EventReasonModelDigestMismatch           = inferencev1alpha1.ReasonModelDigestMismatch
-	EventReasonModelDownloadTooLarge         = inferencev1alpha1.ReasonModelDownloadTooLarge
-	EventReasonModelDownloadNoSpace          = inferencev1alpha1.ReasonModelDownloadNoSpace
-	EventReasonSourceSecretNotAllowed        = inferencev1alpha1.ReasonSourceSecretNotAllowed
-	EventReasonRuntimeNotAvailable           = inferencev1alpha1.ReasonRuntimeNotAvailable
-	EventReasonRuntimeCannotServeSource      = inferencev1alpha1.ReasonRuntimeCannotServeSource
-	EventReasonDeviceInUse                   = inferencev1alpha1.ReasonDeviceInUse
-	EventReasonProbeOverrideRejected         = inferencev1alpha1.ReasonProbeOverrideRejected
-	EventReasonExecutorNotAvailable          = inferencev1alpha1.ReasonExecutorNotAvailable
-	EventReasonDeviceNotAvailable            = inferencev1alpha1.ReasonDeviceNotAvailable
-	EventReasonVolumeNotAllowed              = inferencev1alpha1.ReasonVolumeNotAllowed
-	EventReasonMetalRuntimeNeedsImage        = inferencev1alpha1.ReasonMetalRuntimeNeedsImage
-	EventReasonExecutorNotSupportedByRuntime = inferencev1alpha1.ReasonExecutorNotSupportedByRuntime
-	EventReasonImagePlatformNotAvailable     = inferencev1alpha1.ReasonImagePlatformNotAvailable
+	EventReasonEndpointNameConflict            = inferencev1alpha1.ReasonEndpointNameConflict
+	EventReasonModelSourceNotAllowed           = inferencev1alpha1.ReasonModelSourceNotAllowed
+	EventReasonExtraArgsRejected               = inferencev1alpha1.ReasonExtraArgsRejected
+	EventReasonServiceNameTooLong              = inferencev1alpha1.ReasonServiceNameTooLong
+	EventReasonModelDigestMismatch             = inferencev1alpha1.ReasonModelDigestMismatch
+	EventReasonModelDownloadTooLarge           = inferencev1alpha1.ReasonModelDownloadTooLarge
+	EventReasonModelDownloadNoSpace            = inferencev1alpha1.ReasonModelDownloadNoSpace
+	EventReasonSourceSecretNotAllowed          = inferencev1alpha1.ReasonSourceSecretNotAllowed
+	EventReasonRuntimeNotAvailable             = inferencev1alpha1.ReasonRuntimeNotAvailable
+	EventReasonRuntimeCannotServeSource        = inferencev1alpha1.ReasonRuntimeCannotServeSource
+	EventReasonDeviceInUse                     = inferencev1alpha1.ReasonDeviceInUse
+	EventReasonProbeOverrideRejected           = inferencev1alpha1.ReasonProbeOverrideRejected
+	EventReasonExecutorNotAvailable            = inferencev1alpha1.ReasonExecutorNotAvailable
+	EventReasonDeviceNotAvailable              = inferencev1alpha1.ReasonDeviceNotAvailable
+	EventReasonVolumeNotAllowed                = inferencev1alpha1.ReasonVolumeNotAllowed
+	EventReasonMetalRuntimeNeedsImage          = inferencev1alpha1.ReasonMetalRuntimeNeedsImage
+	EventReasonExecutorNotSupportedByRuntime   = inferencev1alpha1.ReasonExecutorNotSupportedByRuntime
+	EventReasonImagePlatformNotAvailable       = inferencev1alpha1.ReasonImagePlatformNotAvailable
+	EventReasonServiceAccountTokenNotAvailable = inferencev1alpha1.ReasonServiceAccountTokenNotAvailable
 )
 
 // runtimeNotAvailableMessage is the refusal message for an InferenceService

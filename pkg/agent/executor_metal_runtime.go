@@ -78,6 +78,9 @@ type metalRuntimeEngine struct {
 	// Discard streams to, which a restarted agent reopens; empty when it
 	// has none.
 	DiscardedOutputPipe string `json:"discardedOutputPipe,omitempty"`
+	// ServiceAccountToken is the token the agent keeps current for the
+	// engine; nil when its MetalRuntime asks for none.
+	ServiceAccountToken *serviceAccountTokenProjection `json:"serviceAccountToken,omitempty"`
 }
 
 // gracePeriod is GracePeriodSeconds, or stopGracePeriod when unset.
@@ -168,6 +171,15 @@ func (e *MetalRuntimeExecutor) StartProcess(ctx context.Context, config Executor
 		Namespace:   config.Namespace,
 		MemoryBytes: config.AdmittedMemoryBytes,
 	}
+	var serviceAccountToken *serviceAccountTokenProjection
+	if token := config.ServiceAccountToken; token != nil {
+		if err := writeServiceAccountTokenFile(token.Projection.Path, token.Token); err != nil {
+			return nil, fmt.Errorf("write the engine's ServiceAccount token: %w", err)
+		}
+		projection := token.Projection
+		serviceAccountToken = &projection
+		values.ServiceAccountTokenPath = projection.Path
+	}
 	if rt.isDaemon() {
 		values.Port = rt.enginePort()
 	} else {
@@ -191,11 +203,13 @@ func (e *MetalRuntimeExecutor) StartProcess(ctx context.Context, config Executor
 		Daemon:             rt.isDaemon(),
 		APIPrefix:          rt.apiPrefix(),
 		Routes:             rt.engineRoutes(),
-		Env:                metalRuntimeEnvEntries(rt.Spec),
+		Env:                metalRuntimeEnvEntries(rt.Spec, values.ServiceAccountTokenPath),
 		Probes:             probes,
 		PreStop:            preStop,
 		GracePeriodSeconds: int64(rt.gracePeriod() / time.Second),
 		Output:             rt.Spec.Output.DeepCopy(),
+
+		ServiceAccountToken: serviceAccountToken,
 	}
 	target := metalRuntimeProbeTarget{
 		Port: values.Port, Values: values, Env: e.childEnv(engine.Env...), Programs: e.programs,

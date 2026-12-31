@@ -6257,6 +6257,18 @@ spec:
                         type: string
                     type: object
                 type: object
+              serviceAccountName:
+                description: |-
+                  ServiceAccountName is the ServiceAccount, in the InferenceService's
+                  namespace, the serving Pods run as (a Pod's spec.serviceAccountName;
+                  unset is the namespace's default ServiceAccount), and the one a
+                  metal-agent requests a token for when the service's MetalRuntime sets
+                  spec.serviceAccountToken. With such a MetalRuntime, unset refuses the
+                  start with ServiceAccountTokenNotAvailable: the agent mints no token for
+                  the default ServiceAccount.
+                maxLength: 253
+                pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
               sglangConfig:
                 description: |-
                   SGLangConfig holds configuration for the SGLang runtime.

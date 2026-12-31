@@ -898,6 +898,18 @@ type InferenceServiceSpec struct {
 	// +optional
 	SchedulerName string `json:"schedulerName,omitempty"`
 
+	// ServiceAccountName is the ServiceAccount, in the InferenceService's
+	// namespace, the serving Pods run as (a Pod's spec.serviceAccountName;
+	// unset is the namespace's default ServiceAccount), and the one a
+	// metal-agent requests a token for when the service's MetalRuntime sets
+	// spec.serviceAccountToken. With such a MetalRuntime, unset refuses the
+	// start with ServiceAccountTokenNotAvailable: the agent mints no token for
+	// the default ServiceAccount.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
 	// TerminationGracePeriodSeconds is how long the kubelet waits after SIGTERM
 	// before it kills the inference container. Unset keeps the Kubernetes
 	// default of 30 and renders nothing, so an operator upgrade rolls no Pods.

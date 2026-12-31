@@ -150,6 +150,10 @@ func (a *MetalAgent) metalRuntimeExtraArgsRefusal(isvc *inferencev1alpha1.Infere
 	if err != nil || rt == nil {
 		return ""
 	}
+	if rt.Spec.ServiceAccountToken == nil && usesServiceAccountTokenPath(extraArgs) {
+		return fmt.Sprintf("spec.extraArgs passes {%s} and MetalRuntime %q sets no spec.serviceAccountToken",
+			placeholderServiceAccountTokenPath, rt.Name)
+	}
 	listenerFlags := metalRuntimeListenerFlags(rt.Spec.Args)
 	for _, arg := range extraArgs {
 		flag, _, _ := strings.Cut(arg, "=")

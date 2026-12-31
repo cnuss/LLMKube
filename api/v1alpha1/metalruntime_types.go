@@ -48,10 +48,15 @@ import (
 // container, under /models.
 // An exec lifecycle handler takes the same ones but {bindHost}; an exec probe
 // takes {port}, {servedModel}, {modelPath}, {name} and {namespace}.
+// {serviceAccountTokenPath}, in args, extraArgs and env values, is the file
+// holding the token spec.serviceAccountToken asks for: a host path for a host
+// process, a path inside the container under spec.executor podman.
 // +kubebuilder:validation:XValidation:rule="!(has(self.binary) && has(self.daemon))",message="set at most one of binary and daemon; with neither, each InferenceService's spec.image is the engine"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.args)",message="args are the argument template of binary; a daemon loads and unloads models with lifecycle.postStart and lifecycle.preStop"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || (has(self.lifecycle) && has(self.lifecycle.postStart) && has(self.lifecycle.preStop))",message="a daemon needs lifecycle.postStart, which loads a model into it, and lifecycle.preStop, which unloads it"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.output)",message="output is where the agent sends the stdout and stderr of an engine it starts; the agent starts no daemon"
+// +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.serviceAccountToken)",message="serviceAccountToken is a token for each engine the agent starts; a daemon serves every model loaded into it, and the agent starts no daemon"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceAccountToken) || !has(self.volumes) || self.volumes.all(v, v.containerPath != '/run/llmkube/serviceaccount' && !v.containerPath.startsWith('/run/llmkube/serviceaccount/'))",message="a volume's containerPath must not be /run/llmkube/serviceaccount or under it, where the agent mounts the serviceAccountToken"
 type MetalRuntimeSpec struct {
 	// Binary is the engine's program: a bare name, looked up on the agent's
 	// $PATH with symlinks followed. A binary that resolves into a system
@@ -140,7 +145,10 @@ type MetalRuntimeSpec struct {
 	Routes []MetalRuntimeRoute `json:"routes,omitempty"`
 
 	// Env is added to the environment the engine, exec lifecycle handlers and
-	// exec probes run with. Values are literal.
+	// exec probes run with. Values are literal but for
+	// {serviceAccountTokenPath}, which is the engine's token file: the path
+	// inside the container for a podman engine's own environment, the host
+	// path for everything else.
 	// +kubebuilder:validation:MaxProperties=64
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
@@ -204,6 +212,19 @@ type MetalRuntimeSpec struct {
 	// +optional
 	Lifecycle *MetalRuntimeLifecycle `json:"lifecycle,omitempty"`
 
+	// ServiceAccountToken is a token for the InferenceService's
+	// spec.serviceAccountName, in the InferenceService's namespace, that the
+	// agent requests through the TokenRequest API for each engine it starts
+	// and keeps current, as the kubelet keeps a Pod's projected
+	// serviceAccountToken volume. The engine reads it from the file
+	// {serviceAccountTokenPath} names, which the agent replaces with a renewed
+	// token once 80% of its lifetime has passed or it is 24 hours old, and
+	// removes when the engine stops: re-read it rather than cache it. A
+	// service with no spec.serviceAccountName, or whose agent may not create
+	// a token for it, is refused with ServiceAccountTokenNotAvailable.
+	// +optional
+	ServiceAccountToken *MetalRuntimeServiceAccountToken `json:"serviceAccountToken,omitempty"`
+
 	// TerminationGracePeriodSeconds bounds a stop, as on a Pod: preStop and
 	// then, for binary, the wait between SIGTERM and SIGKILL share it.
 	// +kubebuilder:default=10
@@ -211,6 +232,30 @@ type MetalRuntimeSpec struct {
 	// +kubebuilder:validation:Maximum=3600
 	// +optional
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
+}
+
+// MetalRuntimeServiceAccountToken is the ServiceAccount token an engine is
+// given, the fields of a projected serviceAccountToken volume source but its
+// path: the agent names the file.
+type MetalRuntimeServiceAccountToken struct {
+	// Audience is the token's intended audience: its recipient must find one
+	// of its own identifiers in the token's aud claim and reject the token
+	// otherwise. Required, unlike on a projected volume, where an empty
+	// audience asks for a token for the Kubernetes API server: an engine
+	// outside the cluster names the service it calls.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	// +required
+	Audience string `json:"audience"`
+
+	// ExpirationSeconds is the token's requested lifetime, at least 10
+	// minutes, as for a projected volume; the API server's
+	// --service-account-max-token-expiration may cut it shorter.
+	// +kubebuilder:default=3600
+	// +kubebuilder:validation:Minimum=600
+	// +kubebuilder:validation:Maximum=4294967296
+	// +optional
+	ExpirationSeconds *int64 `json:"expirationSeconds,omitempty"`
 }
 
 // MetalRuntimeDaemon is a long-lived server on the host, run by the operator,

@@ -834,6 +834,21 @@ metalAgent:
       # Keep the llmkube-metal- prefix, or writePolicy below does not cover
       # the agent.
       name: ""
+  # ServiceAccounts an agent may mint tokens for, for the engines of a
+  # MetalRuntime that sets spec.serviceAccountToken: each entry renders a Role
+  # and RoleBinding in namespace granting create on serviceaccounts/token with
+  # resourceNames serviceAccountNames, and nothing more. The agent then mints
+  # tokens for those ServiceAccounts only, whatever an InferenceService's
+  # spec.serviceAccountName names; a ServiceAccount no entry lists refuses the
+  # start with ServiceAccountTokenNotAvailable. Independent of rbac.enabled:
+  # agentServiceAccountName names the agent's identity (default the one
+  # rbac.serviceAccount.name gives, llmkube-metal-agent; a host joined with
+  # `llmkube metal token create` authenticates as llmkube-metal-<host>), in
+  # agentServiceAccountNamespace (default namespace).
+  #   - namespace: pi5
+  #     agentServiceAccountName: llmkube-metal-pi5
+  #     serviceAccountNames: [laya]
+  serviceAccountTokens: []
   writePolicy:
     # Install a ValidatingAdmissionPolicy that holds every ServiceAccount named
     # llmkube-metal-<name>, in any namespace, to the Services, EndpointSlices

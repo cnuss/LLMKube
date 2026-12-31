@@ -1248,12 +1248,13 @@ these placeholders, whole or inside a longer argument:
 | `{contextSize}` | `spec.contextSize`; a service that sets none is refused. Not in probes. |
 | `{memoryMiB}` | The memory the agent charges the service, in MiB. Not in probes. |
 | `{name}`, `{namespace}` | The InferenceService's name and namespace. |
+| `{serviceAccountTokenPath}` | The file holding the engine's [ServiceAccount token](#serviceaccount-tokens): a host path for a host process, `/run/llmkube/serviceaccount/token` in a podman container. `args`, `spec.extraArgs` and `env` only; refused without `spec.serviceAccountToken`. |
 
 `spec.extraArgs` of the InferenceService takes the placeholders of `args`. The
 agent resolves the model only for a service whose MetalRuntime templates or
 `spec.extraArgs` use `{modelPath}` or `{modelDir}`.
 `env` is added to the environment of the engine, its exec handlers and its
-exec probes, as literal values. An unknown placeholder or an invalid probe is
+exec probes, as literal values but for `{serviceAccountTokenPath}`. An unknown placeholder or an invalid probe is
 refused when a service starts, with `RuntimeNotAvailable`.
 
 ### Where binaries come from
@@ -1331,6 +1332,117 @@ the kubelet runs it; a postStart that fails stops the engine and fails the
 start. preStop runs before SIGTERM. `terminationGracePeriodSeconds` (default
 10) bounds a stop, as on a Pod: preStop and then the wait from SIGTERM to
 SIGKILL share it, and the engine gets at least 2 seconds after SIGTERM.
+
+### ServiceAccount tokens
+
+An engine that calls a service which accepts only Kubernetes ServiceAccount
+tokens, such as the cluster's models behind an OIDC-validating ingress, gets
+one the way a Pod gets a projected `serviceAccountToken` volume: the agent
+requests it with the TokenRequest API, writes it to a file, and keeps it
+current. The MetalRuntime says what the token is for, and the InferenceService
+says whose it is:
+
+```yaml
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: MetalRuntime
+metadata: {name: laya, namespace: pi5}
+spec:
+  args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}"]
+  env:
+    MODELS_TOKEN_FILE: "{serviceAccountTokenPath}"
+  serviceAccountToken:
+    audience: models.example.com      # what the recipient checks in aud
+    expirationSeconds: 3600           # the default; at least 600
+  memory: {residentBytes: 1536Mi}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: laya, namespace: pi5}
+automountServiceAccountToken: false
+---
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: InferenceService
+metadata: {name: laya, namespace: pi5}
+spec:
+  modelRef: laya
+  runtime: laya
+  executor: podman
+  image: ghcr.io/example/laya:1.0@sha256:...
+  serviceAccountName: laya            # whose token the engine gets
+---
+# The host may mint tokens for laya and no other ServiceAccount.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: llmkube-metal-pi5-serviceaccount-tokens, namespace: pi5}
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["laya"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: llmkube-metal-pi5-serviceaccount-tokens, namespace: pi5}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: llmkube-metal-pi5-serviceaccount-tokens}
+subjects:
+  - {kind: ServiceAccount, name: llmkube-metal-pi5, namespace: pi5}   # the host's identity
+```
+
+The Helm chart renders the Role and RoleBinding from
+`metalAgent.serviceAccountTokens` (`namespace`, `serviceAccountNames`,
+`agentServiceAccountName`). The engine reads the file on every call, as a Pod
+reads its projected token:
+
+```sh
+curl -H "Authorization: Bearer $(cat "$MODELS_TOKEN_FILE")" \
+  https://models.example.com/v1/embeddings --json '{"model": "embedder", "input": "hello"}'
+```
+
+- **Whose token.** The InferenceService's `spec.serviceAccountName`, in its
+  namespace; on a Pod-backed service it is also the Pods' ServiceAccount. A
+  service with none is refused with `ServiceAccountTokenNotAvailable`: the
+  agent mints no token for the namespace's `default` ServiceAccount. A changed
+  `spec.serviceAccountName` restarts the engine with the new ServiceAccount's
+  token.
+- **Who can mint.** Only the host's own identity, and only for the
+  ServiceAccounts a Role names in `resourceNames`. Neither the shared
+  `llmkube-metal-agent` Role nor the per-host Role grants
+  `serviceaccounts/token` for other ServiceAccounts, and no chart value grants
+  it cluster-wide. A TokenRequest the host's RBAC forbids, or for a
+  ServiceAccount that does not exist, refuses the start with
+  `ServiceAccountTokenNotAvailable`, and the message names the ServiceAccount,
+  the namespace and the Role to create. Anyone who can create
+  InferenceServices in the namespace can point one at a ServiceAccount that
+  Role lists, so list only ServiceAccounts meant for host engines, with no
+  more RBAC than the engine needs.
+- **The token.** Audience `audience`, lifetime `expirationSeconds` (default
+  3600, at least 600, and cut shorter by the API server's
+  `--service-account-max-token-expiration`), issued by the cluster's
+  ServiceAccount issuer. The recipient verifies its signature against that
+  issuer's JWKS and checks `iss` and `aud`. A token is bound to no object:
+  TokenRequest binds one to a Pod, a Secret or a Node, and a host engine is
+  none of them, so its expiry is what limits a leaked token. Removing the file
+  does not revoke it; deleting the ServiceAccount does. Choose an audience
+  the API server does not accept, and the token cannot call the Kubernetes
+  API.
+- **Renewal.** As the kubelet does: once 80% of the token's lifetime has
+  passed, or once it is 24 hours old. A failed renewal leaves the current
+  token in the file, retries after 10 seconds, doubling up to 5 minutes, and
+  sets the InferenceService's `ServiceAccountTokenRenewed` condition to
+  `False` with a `ServiceAccountTokenRenewalFailed` Warning Event, and
+  `ServiceAccountTokenExpired` once it has expired; the engine keeps running.
+  The next renewal sets the condition `True`. A restarted agent renews the
+  tokens of the engines it adopts, at once if one has expired.
+- **The file.** `<state dir>/serviceaccount-tokens/<namespace>/<name>/token`,
+  mode 0600 in 0700 directories, owned by the agent's user, which every
+  engine and podman container runs as: an engine of one service can read
+  another's token. Each renewal writes a new file and renames it over the old,
+  so a reader sees one whole token. Under `spec.executor: podman` the token's
+  directory is mounted read-only at `/run/llmkube/serviceaccount`, and a
+  renewal shows there at once; `spec.volumes` may not mount there. The agent
+  removes the directory when the engine stops.
+- **Shapes.** A binary or image engine, native or podman. A daemon gets no
+  token: it serves every model loaded into it.
 
 ### Select a MetalRuntime
 

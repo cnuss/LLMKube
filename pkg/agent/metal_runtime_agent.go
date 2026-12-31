@@ -148,7 +148,11 @@ func (a *MetalAgent) metalRuntimeDigest(isvc *inferencev1alpha1.InferenceService
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(rt.digest() + "\n" + string(probes)))
+	digested := rt.digest() + "\n" + string(probes)
+	if rt.Spec.ServiceAccountToken != nil {
+		digested += "\nserviceAccountName=" + isvc.Spec.ServiceAccountName
+	}
+	sum := sha256.Sum256([]byte(digested))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -211,16 +215,54 @@ func (a *MetalAgent) probeOverridesRefusal(isvc *inferencev1alpha1.InferenceServ
 	return ""
 }
 
+// metalRuntimeStart is what a MetalRuntime service starts with.
+type metalRuntimeStart struct {
+	// Runtime is the service's MetalRuntime, resolved on this host.
+	Runtime *resolvedMetalRuntime
+	// Probes are the probes the service starts under.
+	Probes *metalRuntimeProbes
+	// ServiceAccountToken is the first token of spec.serviceAccountToken;
+	// nil when the MetalRuntime asks for none.
+	ServiceAccountToken *projectedServiceAccountToken
+}
+
+// runtime is start's MetalRuntime; nil for a built-in runtime's start.
+func (start *metalRuntimeStart) runtime() *resolvedMetalRuntime {
+	if start == nil {
+		return nil
+	}
+	return start.Runtime
+}
+
+// probes are start's probes; nil for a built-in runtime's start.
+func (start *metalRuntimeStart) probes() *metalRuntimeProbes {
+	if start == nil {
+		return nil
+	}
+	return start.Probes
+}
+
+// serviceAccountToken is start's first token; nil for a built-in runtime's
+// start and a MetalRuntime that asks for none.
+func (start *metalRuntimeStart) serviceAccountToken() *projectedServiceAccountToken {
+	if start == nil {
+		return nil
+	}
+	return start.ServiceAccountToken
+}
+
 // metalRuntimeForStart resolves the MetalRuntime of a MetalRuntime service
-// about to start, with the probes it starts under, or refuses the start:
-// RuntimeNotAvailable when the MetalRuntime cannot run here or needs a
-// spec.contextSize the service does not set, ProbeOverrideRejected for a
-// spec.probeOverrides it cannot run, refuseContainerEngine's reasons under
-// spec.executor podman, and refuseEngineImage's reasons for its image. A
-// running engine whose MetalRuntime is gone is stopped first.
+// about to start, with the probes it starts under and the first token of its
+// spec.serviceAccountToken, or refuses the start: RuntimeNotAvailable when
+// the MetalRuntime cannot run here or needs a spec.contextSize the service
+// does not set, ProbeOverrideRejected for a spec.probeOverrides it cannot
+// run, refuseContainerEngine's reasons under spec.executor podman,
+// refuseEngineImage's reasons for its image, and
+// ServiceAccountTokenNotAvailable when the token cannot be minted. A running
+// engine whose MetalRuntime is gone is stopped first.
 func (a *MetalAgent) metalRuntimeForStart(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, running bool,
-) (*resolvedMetalRuntime, *metalRuntimeProbes, error) {
+) (*metalRuntimeStart, error) {
 	rt, err := a.metalRuntimeOf(isvc)
 	if err != nil {
 		var unavailable *MetalRuntimeUnavailableError
@@ -228,26 +270,30 @@ func (a *MetalAgent) metalRuntimeForStart(
 			a.logger.Infow("stopping an engine whose MetalRuntime is gone", "key", key,
 				"metalRuntime", unavailable.MetalRuntime)
 			if stopErr := a.deleteProcess(ctx, key); stopErr != nil {
-				return nil, nil, stopErr
+				return nil, stopErr
 			}
 		}
-		return nil, nil, a.refuseStart(ctx, isvc, EventReasonRuntimeNotAvailable, err.Error())
+		return nil, a.refuseStart(ctx, isvc, EventReasonRuntimeNotAvailable, err.Error())
 	}
 	if rt.usesPlaceholder(placeholderContextSize) && (isvc.Spec.ContextSize == nil || *isvc.Spec.ContextSize <= 0) {
-		return nil, nil, a.refuseStart(ctx, isvc, EventReasonRuntimeNotAvailable, fmt.Sprintf(
+		return nil, a.refuseStart(ctx, isvc, EventReasonRuntimeNotAvailable, fmt.Sprintf(
 			"MetalRuntime %q passes {%s}: set spec.contextSize", rt.Name, placeholderContextSize))
 	}
 	if msg := a.probeOverridesRefusal(isvc); msg != "" {
-		return nil, nil, a.refuseStart(ctx, isvc, EventReasonProbeOverrideRejected, msg)
+		return nil, a.refuseStart(ctx, isvc, EventReasonProbeOverrideRejected, msg)
 	}
 	if err := a.refuseContainerEngine(ctx, isvc, rt); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := a.refuseEngineImage(ctx, isvc, rt); err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	token, err := a.serviceAccountTokenForStart(ctx, isvc, rt)
+	if err != nil {
+		return nil, err
 	}
 	probes := effectiveMetalRuntimeProbes(*rt, isvc)
-	return rt, &probes, nil
+	return &metalRuntimeStart{Runtime: rt, Probes: &probes, ServiceAccountToken: token}, nil
 }
 
 // serviceExecutor is isvc's spec.executor, native when unset.

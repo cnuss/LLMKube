@@ -177,6 +177,12 @@ var metalAgentPerMacCalls = []rbacCall{
 	// tokenrenew.go renew: TokenRequest for its own ServiceAccount, only
 	// with --renew-service-account-token set.
 	{"renew own ServiceAccount token", "", "serviceaccounts/token", "create"},
+	// serviceaccount_token.go requestServiceAccountToken: TokenRequest for an
+	// InferenceService's spec.serviceAccountName, only for a MetalRuntime with
+	// spec.serviceAccountToken. Granted by a Role scoped by resourceNames to
+	// the ServiceAccounts the host may mint for (deployment/macos/README.md),
+	// never by the shared Role.
+	{"mint an engine's ServiceAccount token", "", "serviceaccounts/token", "create"},
 }
 
 // TestMetalAgentRBACCoversAgentAPICalls pins deployment/macos/metal-agent-rbac.yaml
