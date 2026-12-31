@@ -429,6 +429,9 @@ func (e *MetalRuntimeExecutor) startContainer(ctx context.Context, config Execut
 		return nil, withOutputTail(fmt.Errorf("MetalRuntime %q engine container failed its %w", rt.Name, err),
 			logPath, discarded)
 	}
+	if discarded != nil {
+		discarded.stopKeepingTail()
+	}
 	process.Healthy = true
 	e.logger.Infow("MetalRuntime engine container ready",
 		"metalRuntime", rt.Name, "container", containerName, "port", port, "modelID", process.ModelID)

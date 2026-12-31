@@ -75,6 +75,22 @@ func TestDiscardedOutputTail_KeepsTheLastBytes(t *testing.T) {
 	}
 }
 
+// TestDiscardedOutputTail_StopKeepingTail: once the engine is ready the tail
+// drops what it held and keeps only the count of what follows.
+func TestDiscardedOutputTail_StopKeepingTail(t *testing.T) {
+	tail := newDiscardedOutputTail()
+	_, _ = tail.Write([]byte("before ready\n"))
+	tail.stopKeepingTail()
+	_, _ = tail.Write([]byte("an answer\n"))
+	tail.endSource()
+	if got := tail.lastLines(processLogTailLines); got != "" {
+		t.Errorf("lastLines = %q, want nothing kept", got)
+	}
+	if got, want := tail.countOnceEnded(), int64(len("before ready\nan answer\n")); got != want {
+		t.Errorf("count = %d, want %d", got, want)
+	}
+}
+
 func TestDiscardedOutputTail_ShortOutput(t *testing.T) {
 	tail := newDiscardedOutputTail()
 	_, _ = tail.Write([]byte("one\ntwo\nthree\n"))
@@ -139,8 +155,8 @@ func TestOpenDiscardedOutputPipe_ReplacesAPlantedSymlink(t *testing.T) {
 }
 
 // TestFollowAdoptedDiscardedOutput_ReopensThePipe: a restarted agent reopens
-// an adopted engine's pipe and gets what the engine wrote while no agent ran,
-// and what it writes after.
+// an adopted engine's pipe and drains what the engine wrote while no agent
+// ran, and what it writes after, counting it and keeping none of it.
 func TestFollowAdoptedDiscardedOutput_ReopensThePipe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine.discarded.fifo")
 	reader, engineEnd, err := openDiscardedOutputPipe("test", path)
@@ -169,9 +185,12 @@ func TestFollowAdoptedDiscardedOutput_ReopensThePipe(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
-	got := proc.discardedOutput.lastLines(processLogTailLines)
-	if got != "while no agent ran\nafter the restart" {
-		t.Errorf("tail = %q, want what the engine wrote before and after the restart", got)
+	if got, want := proc.discardedOutput.countOnceEnded(),
+		int64(len("while no agent ran\nafter the restart\n")); got != want {
+		t.Errorf("discarded bytes = %d, want %d, what the engine wrote before and after the restart", got, want)
+	}
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "" {
+		t.Errorf("tail of an adopted engine = %q, want none kept", tail)
 	}
 	waitForPathGone(t, path)
 }

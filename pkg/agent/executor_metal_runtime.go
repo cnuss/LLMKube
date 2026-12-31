@@ -286,6 +286,9 @@ func (e *MetalRuntimeExecutor) startBinary(ctx context.Context, config ExecutorC
 			discarded)
 	}
 
+	if discarded != nil {
+		discarded.stopKeepingTail()
+	}
 	process.Healthy = true
 	e.logger.Infow("MetalRuntime engine ready",
 		"metalRuntime", rt.Name, "pid", process.PID, "port", port, "modelID", process.ModelID)

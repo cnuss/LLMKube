@@ -58,7 +58,7 @@ func realPodman(t *testing.T) (podmanCLI, *ociimage.Store) {
 
 // TestPodmanExecutor_RealPodmanDiscardedStdout runs an engine container whose
 // stdout is Discard with the host's rootless podman: its stderr reaches the
-// log file, its stdout only the tail, and podman keeps no log of it.
+// log file, its stdout no file, and podman keeps no log of it.
 func TestPodmanExecutor_RealPodmanDiscardedStdout(t *testing.T) {
 	containers, images := realPodman(t)
 	ctx := context.Background()
@@ -96,8 +96,8 @@ func TestPodmanExecutor_RealPodmanDiscardedStdout(t *testing.T) {
 	if err != nil || strings.Contains(string(log), "secret answer") || !strings.Contains(string(log), "engine warning") {
 		t.Errorf("log = %q, %v; want the stderr and no stdout", log, err)
 	}
-	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "secret answer" {
-		t.Errorf("discarded tail = %q, want the stdout", tail)
+	if got, want := proc.discardedOutput.countOnceEnded(), int64(len("secret answer\n")); got != want {
+		t.Errorf("discarded bytes = %d, want the stdout, %d", got, want)
 	}
 }
 

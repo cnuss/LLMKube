@@ -376,7 +376,8 @@ func TestStopEngineContainer_StopsRemovesAndWaits(t *testing.T) {
 
 // TestMetalRuntimeStartProcess_DiscardContainerRunsAttached: a container
 // with both streams Discard is created with the none log driver and started
-// attached, its output kept only in the tail, and no log file opened.
+// attached, its output only counted once it is ready, and no log file
+// opened.
 func TestMetalRuntimeStartProcess_DiscardContainerRunsAttached(t *testing.T) {
 	e, cfg, containers, _ := containerExecutorFixture(t)
 	discard := inferencev1alpha1.MetalRuntimeStreamDiscard
@@ -400,14 +401,17 @@ func TestMetalRuntimeStartProcess_DiscardContainerRunsAttached(t *testing.T) {
 		t.Errorf("log files %q, want none", logs)
 	}
 	containers.exitContainer("llmkube-ns-isvc")
-	tail := proc.discardedOutput.lastLines(processLogTailLines)
-	if tail != "output of llmkube-ns-isvc\nerrors of llmkube-ns-isvc" {
-		t.Errorf("discarded tail = %q, want the container's stdout and stderr", tail)
+	if got, want := proc.discardedOutput.countOnceEnded(),
+		int64(len("output of llmkube-ns-isvc\nerrors of llmkube-ns-isvc\n")); got != want {
+		t.Errorf("discarded bytes = %d, want the container's stdout and stderr, %d", got, want)
+	}
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "" {
+		t.Errorf("discarded tail of a ready container = %q, want none kept", tail)
 	}
 }
 
 // TestMetalRuntimeStartProcess_DiscardContainerStderr: a LogFile stdout goes
-// to the log file and a Discard stderr only to the tail.
+// to the log file and a Discard stderr to no file.
 func TestMetalRuntimeStartProcess_DiscardContainerStderr(t *testing.T) {
 	e, cfg, containers, _ := containerExecutorFixture(t)
 	cfg.MetalRuntime.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{
@@ -421,8 +425,8 @@ func TestMetalRuntimeStartProcess_DiscardContainerStderr(t *testing.T) {
 		t.Errorf("log = %q, %v; want the container's stdout only", log, err)
 	}
 	containers.exitContainer("llmkube-ns-isvc")
-	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "errors of llmkube-ns-isvc" {
-		t.Errorf("discarded tail = %q, want the container's stderr", tail)
+	if got, want := proc.discardedOutput.countOnceEnded(), int64(len("errors of llmkube-ns-isvc\n")); got != want {
+		t.Errorf("discarded bytes = %d, want the container's stderr, %d", got, want)
 	}
 }
 

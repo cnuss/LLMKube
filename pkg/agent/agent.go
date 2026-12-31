@@ -720,10 +720,11 @@ type ManagedProcess struct {
 	// names and whose tail goes to the agent log. Empty when the executor
 	// keeps none. Set at spawn or adoption and read-only after.
 	logPath string
-	// discardedOutput is the tail of a MetalRuntime engine's Discard
-	// streams, whose last lines go to the agent log on its exit. Nil when it
-	// has none. Set at spawn, or under MetalAgent.mu at adoption before its
-	// exit watcher starts, and read-only after.
+	// discardedOutput counts a MetalRuntime engine's Discard streams, whose
+	// byte count goes to the agent log on its exit; it keeps no tail once
+	// the engine is ready. Nil when it has none. Set at spawn, or under
+	// MetalAgent.mu at adoption before its exit watcher starts, and
+	// read-only after.
 	discardedOutput *discardedOutputTail
 }
 
