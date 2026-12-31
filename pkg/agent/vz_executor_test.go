@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -59,8 +60,8 @@ func TestBuildVMEngineSpec_Defaults(t *testing.T) {
 	}
 	args, _ := spec.Args("/models/m.gguf", "", attentionShape{})
 	want := []string{"--model", "/models/m.gguf", "--host", enginecontainer.VMGuestSocketPath,
-		"--alias", refusalModelName, "--n-gpu-layers", "99", "--metrics", "--load-mode", vmLoadMode,
-		"--ctx-checkpoints", "0", "--cache-ram", "0"}
+		"--alias", refusalModelName, "--n-gpu-layers", "99", "--metrics", "--ctx-size", "2048",
+		"--load-mode", vmLoadMode, "--ctx-checkpoints", "0", "--cache-ram", "0"}
 	if !slices.Equal(args, want) {
 		t.Errorf("args = %v, want %v (no prompt cache or checkpoints for a model whose header gave no shape)",
 			args, want)
@@ -369,6 +370,43 @@ func TestVMEngineArgsAreThePodArgs(t *testing.T) {
 	got, want := listener(vmArgs, "--host", "--load-mode"), listener(podArgs, "--host", "--port")
 	if !slices.Equal(got, want) {
 		t.Fatalf("VM args without the listener:\n%v\nPod args without the listener:\n%v", got, want)
+	}
+}
+
+// TestVMEngineArgsContextSize guards that a VM engine runs the context size
+// admission charges the KV cache for, and that a context size in extraArgs
+// is the one it runs.
+func TestVMEngineArgsContextSize(t *testing.T) {
+	for name, tc := range map[string]struct {
+		contextSize *int32
+		extraArgs   []string
+		want        string
+	}{
+		"contextSize unset":          {want: strconv.Itoa(defaultContextSize)},
+		"contextSize set":            {contextSize: ptr.To[int32](16384), want: "16384"},
+		"extraArgs --ctx-size":       {extraArgs: []string{"--ctx-size", "8192"}, want: "8192"},
+		"extraArgs -c":               {extraArgs: []string{"-c", "8192"}, want: "8192"},
+		"extraArgs --ctx-size=":      {extraArgs: []string{"--ctx-size=8192"}, want: "8192"},
+		"extraArgs over contextSize": {contextSize: ptr.To[int32](16384), extraArgs: []string{"-c", "8192"}, want: "8192"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isvc := vmISVC()
+			isvc.Spec.ContextSize = tc.contextSize
+			isvc.Spec.ExtraArgs = tc.extraArgs
+			spec, err := buildVMEngineSpec(isvc, refusalModel())
+			if err != nil {
+				t.Fatalf("buildVMEngineSpec: %v", err)
+			}
+			args, _ := spec.Args("/models/m.gguf", "", attentionShape{})
+			if got, ok := llamaArgValue(args, "--ctx-size", "-c"); !ok || got != tc.want {
+				t.Errorf("args %v run context size %q (set %v), want %q", args, got, ok, tc.want)
+			}
+			if tc.contextSize == nil && tc.extraArgs == nil {
+				if got := admissionContextSize(isvc); strconv.Itoa(got) != tc.want {
+					t.Errorf("admissionContextSize = %d, want the %s the VM runs", got, tc.want)
+				}
+			}
+		})
 	}
 }
 

@@ -84,8 +84,9 @@ func (a *MetalAgent) vzExecutorRefusal(runtime string) string {
 // what differ from the service's Pod: the model file's directory is mounted
 // read-only at enginecontainer.VMModelGuestDir, the vm subcommand relays the
 // engine's TCP port to the guest socket, and the GPU is the VM's virtio-gpu
-// device. The load mode and llama-server's prompt cache and context
-// checkpoint limits are the VM's own (appendVMPromptMemoryArgs).
+// device. The context size without spec.contextSize
+// (appendVMContextSizeArgs), the load mode and llama-server's prompt cache and
+// context checkpoint limits are the VM's own (appendVMPromptMemoryArgs).
 func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 	model *inferencev1alpha1.Model) (*VMEngineSpec, error) {
 	cpus, memoryBytes, err := vmGuestResources(isvc)
@@ -115,6 +116,7 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 			args, warnings := enginecontainer.LlamaCppArgs(isvc, model, guestModelPath, "", guestMmprojPath, gpu,
 				enginecontainer.Listener{UnixSocketPath: enginecontainer.VMGuestSocketPath})
 			_, args = enginecontainer.CommandAndArgs(isvc, nil, args)
+			args = appendVMContextSizeArgs(args, isvc)
 			if !hasLoadModeExtraArg(args) {
 				args = append(args, "--load-mode", vmLoadMode)
 			}
@@ -122,6 +124,17 @@ func buildVMEngineSpec(isvc *inferencev1alpha1.InferenceService,
 			return args, warnings
 		},
 	}, nil
+}
+
+// appendVMContextSizeArgs passes --ctx-size admissionContextSize when args
+// set no context size, as the native path does: llama-server otherwise sizes
+// its KV cache for the model's trained context, which admission does not
+// charge.
+func appendVMContextSizeArgs(args []string, isvc *inferencev1alpha1.InferenceService) []string {
+	if enginecontainer.HasFlag(args, "--ctx-size", "-c") {
+		return args
+	}
+	return append(args, "--ctx-size", strconv.Itoa(admissionContextSize(isvc)))
 }
 
 // vmGuestReservedBytes is the guest memory a VM engine's prompt cache and
