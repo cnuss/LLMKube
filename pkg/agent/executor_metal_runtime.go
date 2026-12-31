@@ -71,6 +71,13 @@ type metalRuntimeEngine struct {
 	// which has no process of the agent's; nil for a host process and a
 	// daemon.
 	Container *engineContainer `json:"container,omitempty"`
+	// Output is the MetalRuntime's spec.output; nil sends both streams to
+	// the log file.
+	Output *inferencev1alpha1.MetalRuntimeOutput `json:"output,omitempty"`
+	// DiscardedOutputPipe is the named pipe a host process writes its
+	// Discard streams to, which a restarted agent reopens; empty when it
+	// has none.
+	DiscardedOutputPipe string `json:"discardedOutputPipe,omitempty"`
 }
 
 // gracePeriod is GracePeriodSeconds, or stopGracePeriod when unset.
@@ -188,6 +195,7 @@ func (e *MetalRuntimeExecutor) StartProcess(ctx context.Context, config Executor
 		Probes:             probes,
 		PreStop:            preStop,
 		GracePeriodSeconds: int64(rt.gracePeriod() / time.Second),
+		Output:             rt.Spec.Output.DeepCopy(),
 	}
 	target := metalRuntimeProbeTarget{
 		Port: values.Port, Values: values, Env: e.childEnv(engine.Env...), Programs: e.programs,
@@ -224,22 +232,26 @@ func (e *MetalRuntimeExecutor) startBinary(ctx context.Context, config ExecutorC
 	cmd.Dir = command.Dir // relative paths in engine flags resolve inside the model store, or the image's WorkingDir
 	cmd.Env = e.childEnv(append(command.ImageEnv, engine.Env...)...)
 
-	logPath := e.processLogPath(rt.Name, config.Namespace, config.Name)
-	logFile, err := openEngineLog("MetalRuntime "+rt.Name, logPath)
+	output, err := openHostProcessOutput("MetalRuntime "+rt.Name,
+		e.processLogPath(rt.Name, config.Namespace, config.Name),
+		e.discardedOutputPipePath(rt.Name, config.Namespace, config.Name), newEngineStreams(rt.Spec.Output))
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
+	cmd.Stdout = output.stdout()
+	cmd.Stderr = output.stderr()
 
 	if err := cmd.Start(); err != nil {
-		_ = logFile.Close()
+		output.close()
 		return nil, fmt.Errorf("failed to start MetalRuntime %q engine %s: %w", rt.Name, program, err)
 	}
-	// The child holds the fd; close our handle.
-	_ = logFile.Close()
+	// The child holds the fds; close our handles.
+	output.closeEngineEnds()
+	logPath, discarded := output.logPath, output.drain()
+	engine.DiscardedOutputPipe = output.pipePath
 	exit := e.trackChild(cmd)
 	config.metalRuntimeEngine = engine
+	config.discardedOutput = discarded
 	if err := e.afterSpawn(config, cmd, exit, port, target.Values.ModelPath, logPath); err != nil {
 		return nil, err
 	}
@@ -255,6 +267,7 @@ func (e *MetalRuntimeExecutor) startBinary(ctx context.Context, config ExecutorC
 		StartedAt:         time.Now(),
 		exit:              exit,
 		logPath:           logPath,
+		discardedOutput:   discarded,
 		EngineImageDigest: command.ImageDigest,
 	}
 
@@ -262,13 +275,15 @@ func (e *MetalRuntimeExecutor) startBinary(ctx context.Context, config ExecutorC
 		if errors.Is(err, errChildExited) {
 			// Already reaped: nothing to stop, and its PID may be reused.
 			e.untrackChild(process.PID)
-			return nil, withLogTail(fmt.Errorf("MetalRuntime %q engine %w (%s)", rt.Name, err, exit.status()), logPath)
+			return nil, withOutputTail(fmt.Errorf("MetalRuntime %q engine %w (%s)", rt.Name, err, exit.status()),
+				logPath, discarded)
 		}
 		if stopErr := e.StopProcess(process.PID); stopErr != nil {
 			e.logger.Warnw("failed to stop a MetalRuntime engine whose start failed",
 				"metalRuntime", rt.Name, "pid", process.PID, "port", port, "error", stopErr)
 		}
-		return nil, withLogTail(fmt.Errorf("MetalRuntime %q engine failed its %w", rt.Name, err), logPath)
+		return nil, withOutputTail(fmt.Errorf("MetalRuntime %q engine failed its %w", rt.Name, err), logPath,
+			discarded)
 	}
 
 	process.Healthy = true
@@ -367,6 +382,13 @@ func (e *MetalRuntimeExecutor) StopProcess(pid int) error {
 // stdout/stderr, named like the other engine logs beside it.
 func (e *MetalRuntimeExecutor) processLogPath(metalRuntime, namespace, name string) string {
 	return filepath.Join(e.modelStorePath, fmt.Sprintf("metalruntime-%s-%s-%s.log", metalRuntime, namespace, name))
+}
+
+// discardedOutputPipePath returns the named pipe a MetalRuntime engine's
+// Discard streams are written to, beside its log.
+func (e *MetalRuntimeExecutor) discardedOutputPipePath(metalRuntime, namespace, name string) string {
+	return filepath.Join(e.modelStorePath,
+		fmt.Sprintf("metalruntime-%s-%s-%s.discarded.fifo", metalRuntime, namespace, name))
 }
 
 // usesModelPlaceholder reports whether the MetalRuntime's templates or

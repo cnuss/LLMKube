@@ -342,6 +342,11 @@ func tailLines(path string, n int) string {
 	if err != nil {
 		return ""
 	}
+	return lastLinesOf(data, n)
+}
+
+// lastLinesOf returns the last n lines of data.
+func lastLinesOf(data []byte, n int) string {
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
@@ -352,24 +357,50 @@ func tailLines(path string, n int) string {
 // withLogTail appends the tail of the child's log to a startup error, so the
 // reason a child failed travels with the error instead of only living on disk.
 func withLogTail(err error, logPath string) error {
-	return &engineLogError{err: err, logPath: logPath, tail: tailLines(logPath, processLogTailLines)}
+	return withOutputTail(err, logPath, nil)
 }
 
-// engineLogError is a startup error with the tail of the engine's log
-// attached. Its text, which goes to the agent log, is the error followed by
-// the tail; the parts stay separate so an Event can say what failed and where
-// the log is without carrying the tail (summarizeForEvent).
+// withOutputTail appends to a startup error the tail of the child's log at
+// logPath, when there is one, and the tail of its Discard streams, when
+// discarded is not nil.
+func withOutputTail(err error, logPath string, discarded *discardedOutputTail) error {
+	logError := &engineLogError{err: err, logPath: logPath}
+	if logPath != "" {
+		logError.tail = tailLines(logPath, processLogTailLines)
+	}
+	if discarded != nil {
+		logError.discardedTail = discarded.lastLines(processLogTailLines)
+	}
+	return logError
+}
+
+// engineLogError is a startup error with the tail of the engine's log and
+// of its Discard streams attached. Its text, which goes to the agent log, is
+// the error followed by the tails, each after a newline; the parts stay
+// separate so an Event can say what failed and where the log is without
+// carrying a tail (summarizeForEvent).
 type engineLogError struct {
 	err     error
 	logPath string
 	tail    string
+	// discardedTail is the last lines of the engine's Discard streams, which
+	// only the agent's memory held.
+	discardedTail string
 }
 
 func (e *engineLogError) Error() string {
-	if e.tail == "" {
-		return fmt.Sprintf("%v (log: %s)", e.err, e.logPath)
+	text := e.err.Error()
+	switch {
+	case e.logPath == "":
+	case e.tail == "":
+		text = fmt.Sprintf("%s (log: %s)", text, e.logPath)
+	default:
+		text = fmt.Sprintf("%s; last lines of %s:\n%s", text, e.logPath, e.tail)
 	}
-	return fmt.Sprintf("%v; last lines of %s:\n%s", e.err, e.logPath, e.tail)
+	if e.discardedTail != "" {
+		text += "\nlast lines of its discarded output:\n" + e.discardedTail
+	}
+	return text
 }
 
 func (e *engineLogError) Unwrap() error { return e.err }
@@ -477,7 +508,8 @@ func (t *childTracker) afterSpawn(
 	}
 	_ = t.stopChild(sp.PID)
 	if exited {
-		return withLogTail(fmt.Errorf("engine %w (%s)", errChildExited, exit.status()), logPath)
+		return withOutputTail(fmt.Errorf("engine %w (%s)", errChildExited, exit.status()), logPath,
+			cfg.discardedOutput)
 	}
 	return fmt.Errorf("record spawned process: %w", err)
 }

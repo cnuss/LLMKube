@@ -1017,6 +1017,7 @@ spec:
   args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}",
     --no-vision, --stream-experts, --prefill-size, "4096"]
   env: {SWIFTLM_TOP_K: "8"}           # experts per token: 8 ~12 tok/s, 6 ~14-15, 4 ~18 and less accurate
+  output: {stdout: Discard}           # SwiftLM logs every full answer on stdout
   memory: {residentBytes: 7Gi}        # Qwen3.6-35B-A3B 4-bit (21.7 GB) peaked at 5.5 GB on a 16 GB Mac mini
   startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 300}
   readinessProbe:
@@ -1025,6 +1026,33 @@ spec:
     timeoutSeconds: 180               # one request at a time: a probe waits behind a long prompt
     failureThreshold: 3
 ```
+
+An engine that logs request or response content writes that content to the
+Mac's disk, in its log file, unless `spec.output` discards the stream it logs
+on. SwiftLM (b1132 included) prints every full answer on stdout, as
+`srv  log_server_r: response: {...}` lines, and has no flag that stops it;
+it also echoes each token as it generates it unless started with
+`--no-token-echo`. Its startup messages and errors (`[SwiftLM] ...`) are on
+stdout too, while stderr carries the Swift runtime's `Fatal error: ...`
+messages. `output: {stdout: Discard}` keeps stdout off disk and stderr in the
+log file:
+
+- `stdout` and `stderr` each take `LogFile` (the default) or `Discard`.
+- The agent keeps the last 64 KiB of a `Discard` stream in memory. When the
+  engine fails its start or exits, the last 20 lines of it go to the agent's
+  own log, next to the log file's tail; Events and the InferenceService's
+  status carry neither.
+- The engine writes a `Discard` stream to a named pipe beside its log file,
+  `metalruntime-<MetalRuntime>-<namespace>-<name>.discarded.fifo`, which holds
+  no data on disk. While the agent is not running (an upgrade, a restart), the
+  pipe holds 8 KiB on macOS (64 KiB on Linux) and the engine then blocks
+  writing to that stream until the agent is back and reopens it.
+- Under `spec.executor: podman`, a `Discard` stream runs the container with
+  podman's `none` log driver, so `podman logs` shows nothing of it and what
+  the engine writes while the agent is not running is lost.
+- Changing `spec.output` restarts the engine. The log files of earlier runs
+  (`.log` and `.log.1`) stay where they are: delete them if they hold content
+  that should not be on disk.
 
 Caveats for SwiftLM b1121, from a 16 GB Mac mini:
 
@@ -1359,7 +1387,8 @@ spec:
   use it. Deleting it stops them, and a restarted agent stops,
   rather than adopts, an engine whose MetalRuntime is gone.
 - A binary engine logs to
-  `<model store>/metalruntime-<MetalRuntime>-<namespace>-<name>.log`.
+  `<model store>/metalruntime-<MetalRuntime>-<namespace>-<name>.log`, except
+  for a stream `spec.output` discards.
 
 The agent's Role needs `list` on `metalruntimes`. `llmkube metal token
 create` creates the Role with it in a namespace that lacks one, but leaves an

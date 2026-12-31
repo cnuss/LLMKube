@@ -75,6 +75,7 @@ spec:
   args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}",
     --no-vision, --stream-experts, --prefill-size, "4096"]
   env: {SWIFTLM_TOP_K: "8"}
+  output: {stdout: Discard}
   memory: {residentBytes: 7Gi}
   startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 300}
   readinessProbe:

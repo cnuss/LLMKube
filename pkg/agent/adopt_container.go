@@ -19,6 +19,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
@@ -196,20 +197,50 @@ func (a *MetalAgent) watchAdoptedContainers(ctx context.Context) {
 }
 
 // followAdoptedContainerLogs appends container's output from since to p's
-// log.
+// log. A container with a Discard stream, which podman keeps no log of, is
+// attached to instead: its LogFile stream is appended to p's log and its
+// Discard stream kept in a new tail, from now on.
 func (a *MetalAgent) followAdoptedContainerLogs(key string, p *ManagedProcess, container string, since time.Time) {
-	if p.logPath == "" {
+	streams := newEngineStreams(p.MetalRuntime.Output)
+	if p.logPath == "" && !streams.anyDiscarded() {
 		return
 	}
-	logFile, err := appendNoFollow(p.logPath)
-	if err != nil {
-		a.logger.Warnw("cannot append to an adopted container engine's log",
-			"key", key, "log", p.logPath, "error", err)
+	var logFile *os.File
+	if p.logPath != "" {
+		var err error
+		if logFile, err = appendNoFollow(p.logPath); err != nil {
+			a.logger.Warnw("cannot append to an adopted container engine's log",
+				"key", key, "log", p.logPath, "error", err)
+			return
+		}
+		defer func() { _ = logFile.Close() }()
+	}
+	if streams.anyDiscarded() {
+		a.attachAdoptedContainer(key, p, container, streams, logFile)
 		return
 	}
-	defer func() { _ = logFile.Close() }()
 	if err := a.containers.FollowLogs(container, since, logFile); err != nil {
 		a.logger.Warnw("cannot copy an adopted container engine's output to its log",
 			"key", key, "container", container, "error", err)
 	}
+}
+
+// attachAdoptedContainer copies container's output to logFile and a new
+// tail of its Discard streams, which p keeps.
+func (a *MetalAgent) attachAdoptedContainer(key string, p *ManagedProcess, container string, streams engineStreams,
+	logFile *os.File) {
+	discarded := newDiscardedOutputTail()
+	stdout, stderr := containerOutputWriters(streams, logFile, discarded)
+	attached, err := a.containers.Attach(container, stdout, stderr)
+	if err != nil {
+		a.logger.Warnw("cannot attach to an adopted container engine's output",
+			"key", key, "container", container, "error", err)
+		return
+	}
+	go func() { <-attached.done; discarded.endSource() }()
+	a.mu.Lock()
+	if a.processes[key] == p {
+		p.discardedOutput = discarded
+	}
+	a.mu.Unlock()
 }

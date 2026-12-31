@@ -61,26 +61,30 @@ func (a *MetalAgent) watchEngineExit(ctx context.Context, key string, proc *Mana
 // under key: an engine the agent stopped itself (a delete, a scale to zero, a
 // spec change, an eviction or a health restart) is removed from a.processes
 // before its stop, so its exit is ignored here. It withdraws the endpoint at
-// once, logs the exit status with the engine log tail, and stops tracking the
-// engine and schedules its restart on the service's restart backoff
-// (stopForRestart), reporting the exit status and where the log is in a
-// Warning Event, which does not carry the log's content (see summarizeForEvent).
+// once, logs the exit status with the engine log tail and the tail of its
+// Discard streams, and stops tracking the engine and schedules its restart on
+// the service's restart backoff (stopForRestart), reporting the exit status
+// and where the log is in a Warning Event, which does not carry the log's
+// content (see summarizeForEvent).
 // The tail is read first: the restart rotates the log. A start in flight for key holds the
 // restart off; it is tried again every restartGuardRetry while proc is still
 // tracked, withdrawing the endpoint again first, since the start that held
 // the key may have registered it.
 func (a *MetalAgent) handleEngineExit(ctx context.Context, key string, proc *ManagedProcess) {
 	status := proc.exit.status()
-	var tail string
+	var tail, discardedTail string
 	if proc.logPath != "" {
 		tail = tailLines(proc.logPath, processLogTailLines)
 	}
 	if !a.markExited(key, proc) {
 		return
 	}
+	if proc.discardedOutput != nil {
+		discardedTail = proc.discardedOutput.lastLines(processLogTailLines)
+	}
 	a.logger.Warnw("engine process exited",
 		"namespace", proc.Namespace, "name", proc.Name, "pid", proc.PID, "status", status,
-		"log", proc.logPath, "logTail", tail)
+		"log", proc.logPath, "logTail", tail, "discardedOutputTail", discardedTail)
 	processHealthy.WithLabelValues(proc.Name, proc.Namespace).Set(0)
 	a.withdrawEndpoint(ctx, proc.Name, proc.Namespace)
 

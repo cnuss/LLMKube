@@ -178,6 +178,23 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
 	})
 
+	It("admits a Discard stream and defaults the other stream to LogFile", func() {
+		spec := binarySpec()
+		spec.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: inferencev1alpha1.MetalRuntimeStreamDiscard}
+		mr := newMetalRuntime("discard-stdout", spec)
+		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+		Expect(mr.Spec.Output.Stdout).To(Equal(inferencev1alpha1.MetalRuntimeStreamDiscard))
+		Expect(mr.Spec.Output.Stderr).To(Equal(inferencev1alpha1.MetalRuntimeStreamLogFile))
+		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
+	It("leaves an unset output unset", func() {
+		mr := newMetalRuntime("no-output", binarySpec())
+		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+		Expect(mr.Spec.Output).To(BeNil())
+		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
 	It("defaults a daemon's apiPrefix to /v1", func() {
 		spec := daemonSpec()
 		spec.Daemon.APIPrefix = ""
@@ -261,6 +278,12 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		{"an executor listed twice", "mr-executor-twice", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Executors = []string{"native", "native"}
 		}, "spec.executors[1]: Duplicate value"},
+		{"an unknown stdout destination", "mr-stdout-unknown", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: "Journal"}
+		}, "spec.output.stdout"},
+		{"an unknown stderr destination", "mr-stderr-unknown", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Output = &inferencev1alpha1.MetalRuntimeOutput{Stderr: "discard"}
+		}, "spec.output.stderr"},
 		{"a zero grace period", "mr-grace-zero", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			zero := int64(0)
 			s.TerminationGracePeriodSeconds = &zero
@@ -293,6 +316,9 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		{"a daemon with args", "daemon-args", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Args = []string{"serve"}
 		}, "args are the argument template of binary"},
+		{"a daemon with output", "daemon-output", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: inferencev1alpha1.MetalRuntimeStreamDiscard}
+		}, "the agent starts no daemon"},
 		{"a daemon without a port", "daemon-no-port", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Daemon.Port = 0
 		}, "spec.daemon.port"},

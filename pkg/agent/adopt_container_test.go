@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +180,45 @@ func TestWatchAdoptedContainers_HandlesTheExit(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("the adopted container's exit was not handled")
+}
+
+// TestWatchAdoptedContainers_AttachesToADiscardContainer: an adopted
+// container with a Discard stream, which podman keeps no log of, is attached
+// to: its LogFile stream is appended to the log, its Discard stream kept in
+// the tail.
+func TestWatchAdoptedContainers_AttachesToADiscardContainer(t *testing.T) {
+	a, containers := containerAdoptAgent(t)
+	logPath := filepath.Join(t.TempDir(), "svc.log")
+	engine := &metalRuntimeEngine{Name: "laya", GracePeriodSeconds: 1,
+		Probes:    metalRuntimeProbes{Readiness: httpGetProbe("/ready")},
+		Container: &engineContainer{Name: engineContainerName("default", "svc"), ID: "c1"},
+		Output:    &inferencev1alpha1.MetalRuntimeOutput{Stdout: inferencev1alpha1.MetalRuntimeStreamDiscard}}
+	proc := &ManagedProcess{Namespace: "default", Name: "svc", MetalRuntime: engine, Adopted: true,
+		Executor: inferencev1alpha1.ExecutorPodman, logPath: logPath}
+	if err := os.WriteFile(logPath, []byte("before the agent restart\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.processes["default/svc"] = proc
+	containers.add(containerState{ID: "c1", Name: "llmkube-default-svc", Running: true,
+		Labels: containerLabelsFor("svc", "hash")})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.watchAdoptedContainers(ctx)
+	calls := containers.callLog()
+	if !slices.Contains(calls, "attach llmkube-default-svc") || slices.Contains(calls, "logs llmkube-default-svc") {
+		t.Errorf("calls = %q, want an attach and no podman logs", calls)
+	}
+	wantLog := "before the agent restart\nattached errors of llmkube-default-svc\n"
+	if log, _ := os.ReadFile(logPath); string(log) != wantLog {
+		t.Errorf("log = %q, want the container's stderr appended and no stdout", log)
+	}
+	if proc.discardedOutput == nil {
+		t.Fatal("no tail of the adopted container's Discard stream")
+	}
+	containers.exitContainer("llmkube-default-svc")
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "attached output of llmkube-default-svc" {
+		t.Errorf("discarded tail = %q, want the container's stdout", tail)
+	}
 }
 
 func TestAdoptEngines_LogsTheContainerOfAContainerEngine(t *testing.T) {

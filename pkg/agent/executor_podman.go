@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -60,6 +61,11 @@ const containerGoneTimeout = 30 * time.Second
 // keeps their output in a file of its own, which podman logs reads whatever
 // the host's journald keeps for the user.
 const containerLogDriver = "k8s-file"
+
+// containerLogDriverNone is the podman log driver of an engine container
+// with a Discard stream: podman keeps none of its output, which the agent
+// reads attached to the container.
+const containerLogDriverNone = "none"
 
 // engineContainer names the container a MetalRuntime engine runs in under
 // spec.executor podman.
@@ -161,8 +167,21 @@ type containerRunSpec struct {
 // agent's own uid and gid (keep-id), so a volume's files keep the host
 // owner.
 func podmanRunArgs(spec containerRunSpec) []string {
-	args := []string{"run", "--detach", "--name", spec.Name, "--network", "host", "--pull", "never",
-		"--log-driver", containerLogDriver, "--read-only", "--read-only-tmpfs=true", "--userns", "keep-id"}
+	return podmanContainerArgs([]string{"run", "--detach"}, containerLogDriver, spec)
+}
+
+// podmanCreateArgs is the podman command line that creates spec's container
+// as podmanRunArgs starts it, with the none log driver, for a start attached
+// to its output.
+func podmanCreateArgs(spec containerRunSpec) []string {
+	return podmanContainerArgs([]string{"create"}, containerLogDriverNone, spec)
+}
+
+// podmanContainerArgs is subcommand followed by the flags, image and args
+// of spec's container, logging with logDriver.
+func podmanContainerArgs(subcommand []string, logDriver string, spec containerRunSpec) []string {
+	args := append(subcommand, "--name", spec.Name, "--network", "host", "--pull", "never",
+		"--log-driver", logDriver, "--read-only", "--read-only-tmpfs=true", "--userns", "keep-id")
 	labelKeys := make([]string, 0, len(spec.Labels))
 	for key := range spec.Labels {
 		labelKeys = append(labelKeys, key)
@@ -331,13 +350,21 @@ func (e *MetalRuntimeExecutor) startContainer(ctx context.Context, config Execut
 		"metalRuntime", rt.Name, "container", containerName, "image", image, "args", args,
 		"modelDir", model.Dir, "devices", rt.Spec.Devices, "memoryLimitBytes", spec.MemoryLimitBytes, "port", port)
 
-	logPath := e.processLogPath(rt.Name, config.Namespace, config.Name)
-	logFile, err := openEngineLog("MetalRuntime "+rt.Name, logPath)
-	if err != nil {
-		return nil, err
+	streams := newEngineStreams(rt.Spec.Output)
+	var logPath string
+	var logFile *os.File
+	if streams.anyToLogFile() {
+		logPath = e.processLogPath(rt.Name, config.Namespace, config.Name)
+		if logFile, err = openEngineLog("MetalRuntime "+rt.Name, logPath); err != nil {
+			return nil, err
+		}
+		defer func() { _ = logFile.Close() }()
 	}
-	defer func() { _ = logFile.Close() }()
-	containerID, err := e.containers.Run(ctx, podmanRunArgs(spec))
+	runArgs := podmanRunArgs(spec)
+	if streams.anyDiscarded() {
+		runArgs = podmanCreateArgs(spec)
+	}
+	containerID, err := e.containers.Run(ctx, runArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -358,14 +385,25 @@ func (e *MetalRuntimeExecutor) startContainer(ctx context.Context, config Execut
 			return nil, fmt.Errorf("record spawned container: %w", err)
 		}
 	}
-	if err := e.containers.FollowLogs(containerName, time.Time{}, logFile); err != nil {
-		e.logger.Warnw("cannot copy the engine container's output to its log",
-			"container", containerName, "log", logPath, "error", err)
-	}
-	exit, err := e.containers.WatchExit(containerName)
-	if err != nil {
-		removeContainer()
-		return nil, err
+	var exit *childExit
+	var discarded *discardedOutputTail
+	if streams.anyDiscarded() {
+		discarded = newDiscardedOutputTail()
+		stdout, stderr := containerOutputWriters(streams, logFile, discarded)
+		if exit, err = e.containers.StartAttached(containerName, stdout, stderr); err != nil {
+			removeContainer()
+			return nil, err
+		}
+		go func() { <-exit.done; discarded.endSource() }()
+	} else {
+		if err := e.containers.FollowLogs(containerName, time.Time{}, logFile); err != nil {
+			e.logger.Warnw("cannot copy the engine container's output to its log",
+				"container", containerName, "log", logPath, "error", err)
+		}
+		if exit, err = e.containers.WatchExit(containerName); err != nil {
+			removeContainer()
+			return nil, err
+		}
 	}
 
 	process := &ManagedProcess{
@@ -379,20 +417,35 @@ func (e *MetalRuntimeExecutor) startContainer(ctx context.Context, config Execut
 		StartedAt:         time.Now(),
 		exit:              exit,
 		logPath:           logPath,
+		discardedOutput:   discarded,
 		EngineImageDigest: digest.String(),
 	}
 	if err := startWithPostStart(engine.Probes, postStart, target, exit.done); err != nil {
 		removeContainer()
 		if errors.Is(err, errChildExited) {
-			return nil, withLogTail(fmt.Errorf("MetalRuntime %q engine container %w (%s)", rt.Name, err,
-				exit.status()), logPath)
+			return nil, withOutputTail(fmt.Errorf("MetalRuntime %q engine container %w (%s)", rt.Name, err,
+				exit.status()), logPath, discarded)
 		}
-		return nil, withLogTail(fmt.Errorf("MetalRuntime %q engine container failed its %w", rt.Name, err), logPath)
+		return nil, withOutputTail(fmt.Errorf("MetalRuntime %q engine container failed its %w", rt.Name, err),
+			logPath, discarded)
 	}
 	process.Healthy = true
 	e.logger.Infow("MetalRuntime engine container ready",
 		"metalRuntime", rt.Name, "container", containerName, "port", port, "modelID", process.ModelID)
 	return process, nil
+}
+
+// containerOutputWriters are where a container's stdout and stderr are
+// copied to: logFile for a LogFile stream and discarded for a Discard one.
+func containerOutputWriters(streams engineStreams, logFile *os.File,
+	discarded *discardedOutputTail) (stdout, stderr io.Writer) {
+	writerOf := func(destination inferencev1alpha1.MetalRuntimeStreamDestination) io.Writer {
+		if destination == inferencev1alpha1.MetalRuntimeStreamDiscard {
+			return discarded
+		}
+		return logFile
+	}
+	return writerOf(streams.stdout), writerOf(streams.stderr)
 }
 
 // stopEngineContainer stops container within grace, removes it, and returns

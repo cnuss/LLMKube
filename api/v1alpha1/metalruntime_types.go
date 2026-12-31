@@ -51,6 +51,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!(has(self.binary) && has(self.daemon))",message="set at most one of binary and daemon; with neither, each InferenceService's spec.image is the engine"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.args)",message="args are the argument template of binary; a daemon loads and unloads models with lifecycle.postStart and lifecycle.preStop"
 // +kubebuilder:validation:XValidation:rule="!has(self.daemon) || (has(self.lifecycle) && has(self.lifecycle.postStart) && has(self.lifecycle.preStop))",message="a daemon needs lifecycle.postStart, which loads a model into it, and lifecycle.preStop, which unloads it"
+// +kubebuilder:validation:XValidation:rule="!has(self.daemon) || !has(self.output)",message="output is where the agent sends the stdout and stderr of an engine it starts; the agent starts no daemon"
 type MetalRuntimeSpec struct {
 	// Binary is the engine's program: a bare name, looked up on the agent's
 	// $PATH with symlinks followed. A binary that resolves into a system
@@ -144,6 +145,26 @@ type MetalRuntimeSpec struct {
 	// +optional
 	Env map[string]string `json:"env,omitempty"`
 
+	// Output is where the engine's stdout and stderr go. LogFile, the
+	// default, writes a stream to the engine's log file on the host,
+	// <model store>/metalruntime-<runtime>-<namespace>-<name>.log (mode 0600;
+	// the previous run's is kept as <log>.1). Discard writes nothing of a
+	// stream to disk: the agent keeps its last 64 KiB in memory, and writes
+	// the last lines of that to its own log only when the engine fails its
+	// start or exits. An engine that logs request or response content writes
+	// that content to the host's disk unless the stream it logs on is
+	// Discard.
+	//
+	// A host process writes a Discard stream to a named pipe beside the log
+	// file. While the agent is not running the pipe holds what the engine
+	// writes, 8 KiB on macOS and 64 KiB on Linux, and the engine then blocks
+	// writing to the stream until the agent runs again. Under spec.executor
+	// podman a Discard stream runs the container with podman's none log
+	// driver, so podman logs shows nothing of the container, and what the
+	// engine writes while the agent is not running is lost.
+	// +optional
+	Output *MetalRuntimeOutput `json:"output,omitempty"`
+
 	// Memory is what memory admission charges each InferenceService. An
 	// InferenceService's spec.resources.memory, when set, replaces it.
 	// +required
@@ -208,6 +229,34 @@ type MetalRuntimeDaemon struct {
 	// +optional
 	APIPrefix string `json:"apiPrefix,omitempty"`
 }
+
+// MetalRuntimeOutput is where an engine's stdout and stderr go, each on its
+// own.
+type MetalRuntimeOutput struct {
+	// Stdout is where the engine's standard output goes.
+	// +kubebuilder:default=LogFile
+	// +optional
+	Stdout MetalRuntimeStreamDestination `json:"stdout,omitempty"`
+
+	// Stderr is where the engine's standard error goes.
+	// +kubebuilder:default=LogFile
+	// +optional
+	Stderr MetalRuntimeStreamDestination `json:"stderr,omitempty"`
+}
+
+// MetalRuntimeStreamDestination is where one output stream of an engine goes.
+// +kubebuilder:validation:Enum=LogFile;Discard
+type MetalRuntimeStreamDestination string
+
+const (
+	// MetalRuntimeStreamLogFile writes the stream to the engine's log file
+	// on the host. The default, and what an empty value means.
+	MetalRuntimeStreamLogFile MetalRuntimeStreamDestination = "LogFile"
+
+	// MetalRuntimeStreamDiscard writes nothing of the stream to disk; the
+	// agent keeps its last 64 KiB in memory.
+	MetalRuntimeStreamDiscard MetalRuntimeStreamDestination = "Discard"
+)
 
 // MetalRuntimeRoute is one request an engine serves: a method and an exact,
 // canonical path, with no query.

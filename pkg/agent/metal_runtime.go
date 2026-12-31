@@ -224,6 +224,12 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 		spec.Lifecycle.PreStop == nil):
 		return errors.New("a daemon needs lifecycle.postStart, which loads a model into it, " +
 			"and lifecycle.preStop, which unloads it")
+	case spec.Daemon != nil && spec.Output != nil:
+		return errors.New("spec.output is where the agent sends the stdout and stderr of an engine it starts; " +
+			"the agent starts no daemon")
+	}
+	if err := validateMetalRuntimeOutput(spec.Output); err != nil {
+		return err
 	}
 	if err := checkPlaceholders("spec.args", spec.Args, argsPlaceholderNames); err != nil {
 		return err
@@ -263,6 +269,26 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 		return err
 	}
 	return validateLifecycleHandler(lifecycleHookPreStop, rt.PreStop)
+}
+
+// validateMetalRuntimeOutput refuses a spec.output stream destination the
+// CRD would: one other than LogFile and Discard.
+func validateMetalRuntimeOutput(output *inferencev1alpha1.MetalRuntimeOutput) error {
+	if output == nil {
+		return nil
+	}
+	for _, stream := range []struct {
+		field       string
+		destination inferencev1alpha1.MetalRuntimeStreamDestination
+	}{{"spec.output.stdout", output.Stdout}, {"spec.output.stderr", output.Stderr}} {
+		switch stream.destination {
+		case "", inferencev1alpha1.MetalRuntimeStreamLogFile, inferencev1alpha1.MetalRuntimeStreamDiscard:
+		default:
+			return fmt.Errorf("%s %q must be %s or %s", stream.field, stream.destination,
+				inferencev1alpha1.MetalRuntimeStreamLogFile, inferencev1alpha1.MetalRuntimeStreamDiscard)
+		}
+	}
+	return nil
 }
 
 // metalRuntimeExecutorNames are the executors spec.executors may list.

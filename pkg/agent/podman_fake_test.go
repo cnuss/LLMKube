@@ -19,6 +19,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -42,10 +43,13 @@ type fakeContainers struct {
 	pids         []int
 	controllers  []string
 	nextID       int
+	// attaches are the copies Attach started, which end with the container.
+	attaches map[string]*childExit
 }
 
 func newFakeContainers() *fakeContainers {
-	return &fakeContainers{containers: map[string]*containerState{}, exits: map[string]*childExit{}}
+	return &fakeContainers{containers: map[string]*containerState{}, exits: map[string]*childExit{},
+		attaches: map[string]*childExit{}}
 }
 
 func (f *fakeContainers) record(call string) {
@@ -99,7 +103,12 @@ func (f *fakeContainers) Run(_ context.Context, args []string) (string, error) {
 	defer f.mu.Unlock()
 	f.runArgs = append(f.runArgs, append([]string(nil), args...))
 	name := runArgValue(args, "--name")
-	f.record("run " + name)
+	created := len(args) > 0 && args[0] == "create"
+	if created {
+		f.record("create " + name)
+	} else {
+		f.record("run " + name)
+	}
 	if f.runErr != nil {
 		return "", f.runErr
 	}
@@ -115,7 +124,7 @@ func (f *fakeContainers) Run(_ context.Context, args []string) (string, error) {
 		}
 	}
 	id := fmt.Sprintf("ctr-%d", f.nextID)
-	f.containers[name] = &containerState{ID: id, Name: name, Running: !f.exitOnRun, PID: 9000 + f.nextID,
+	f.containers[name] = &containerState{ID: id, Name: name, Running: !created && !f.exitOnRun, PID: 9000 + f.nextID,
 		Labels: labels}
 	return id, nil
 }
@@ -170,7 +179,19 @@ func (f *fakeContainers) Stop(_ context.Context, container string, _ time.Durati
 			close(exit.done)
 		}
 	}
+	f.endAttachLocked(c.Name)
 	return nil
+}
+
+// endAttachLocked ends the copy Attach started for container.
+func (f *fakeContainers) endAttachLocked(container string) {
+	if attached, ok := f.attaches[container]; ok {
+		select {
+		case <-attached.done:
+		default:
+			close(attached.done)
+		}
+	}
 }
 
 func (f *fakeContainers) Remove(_ context.Context, container string) error {
@@ -206,6 +227,46 @@ func (f *fakeContainers) exitContainer(container string) {
 		exit.err = fmt.Errorf("container exit status 1")
 		close(exit.done)
 	}
+	f.endAttachLocked(container)
+}
+
+// StartAttached starts a created container, writes "output of <container>"
+// to stdout and "errors of <container>" to stderr, and reports the exit as
+// WatchExit does.
+func (f *fakeContainers) StartAttached(container string, stdout, stderr io.Writer) (*childExit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("start-attached " + container)
+	c := f.lookupLocked(container)
+	if c == nil {
+		return nil, fmt.Errorf("container %s: %w", container, errContainerNotFound)
+	}
+	c.Running = !f.exitOnRun
+	_, _ = fmt.Fprintf(stdout, "output of %s\n", container)
+	_, _ = fmt.Fprintf(stderr, "errors of %s\n", container)
+	exit := &childExit{done: make(chan struct{})}
+	if !c.Running {
+		exit.err = fmt.Errorf("container exit status 1")
+		close(exit.done)
+	}
+	f.exits[container] = exit
+	return exit, nil
+}
+
+// Attach writes "attached output of <container>" to stdout and "attached
+// errors of <container>" to stderr; the copy ends when the container stops.
+func (f *fakeContainers) Attach(container string, stdout, stderr io.Writer) (*childExit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("attach " + container)
+	_, _ = fmt.Fprintf(stdout, "attached output of %s\n", container)
+	_, _ = fmt.Fprintf(stderr, "attached errors of %s\n", container)
+	attached := &childExit{done: make(chan struct{})}
+	if c := f.lookupLocked(container); c == nil || !c.Running {
+		close(attached.done)
+	}
+	f.attaches[container] = attached
+	return attached, nil
 }
 
 func (f *fakeContainers) FollowLogs(container string, _ time.Time, log *os.File) error {
