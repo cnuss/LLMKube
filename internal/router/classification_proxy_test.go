@@ -763,11 +763,10 @@ func TestProxyGuardrailsLargeRequestTextNotTruncated(t *testing.T) {
 // the allowed median TTFT increase from detector classification.
 func TestProxyClassificationConcurrentTTFTBudget(t *testing.T) {
 	const (
-		backendDelay     = 10 * time.Millisecond
-		perMode          = 12
-		ttftBudget       = 50 * time.Millisecond
-		ttftBudgetRounds = 3
-		responseBytes    = 32 << 10
+		backendDelay  = 10 * time.Millisecond
+		perMode       = 12
+		ttftBudget    = 50 * time.Millisecond
+		responseBytes = 32 << 10
 	)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -795,120 +794,107 @@ func TestProxyClassificationConcurrentTTFTBudget(t *testing.T) {
 		})
 		return srv, logs
 	}
-	// measureRound runs one concurrent round on fresh proxies and returns the
-	// detector's median TTFT increase over header-only.
-	measureRound := func(round int) time.Duration {
-		headerOnly, headerOnlyLogs := newProxyServer("header-only", ClassificationPolicy{Mode: "header-only"})
-		detector, detectorLogs := newProxyServer("detector", ClassificationPolicy{Mode: "detector"})
+	headerOnly, headerOnlyLogs := newProxyServer("header-only", ClassificationPolicy{Mode: "header-only"})
+	detector, detectorLogs := newProxyServer("detector", ClassificationPolicy{Mode: "detector"})
 
-		body, err := json.Marshal(chatBody(strings.Repeat("benign request text ", responseBytes/20) + " SSN 123-45-6789"))
-		if err != nil {
-			t.Fatalf("marshal body: %v", err)
-		}
-		client := &http.Client{Timeout: 5 * time.Second}
-		type result struct {
-			mode string
-			ttft time.Duration
-		}
-		results := make(chan result, perMode*2)
-		errs := make(chan error, perMode*2)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for _, target := range []struct {
-			mode string
-			url  string
-		}{
-			{mode: "header-only", url: headerOnly.URL},
-			{mode: "detector", url: detector.URL},
-		} {
-			for i := 0; i < perMode; i++ {
-				wg.Add(1)
-				go func(mode, baseURL string) {
-					defer wg.Done()
-					<-start
-					req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions", bytes.NewReader(body))
-					if err != nil {
-						errs <- err
-						return
-					}
-					req.Header.Set("Content-Type", "application/json")
-					begin := time.Now()
-					resp, err := client.Do(req)
-					elapsed := time.Since(begin)
-					if err != nil {
-						errs <- fmt.Errorf("%s request: %w", mode, err)
-						return
-					}
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-					if resp.StatusCode != http.StatusOK {
-						errs <- fmt.Errorf("%s status: %d", mode, resp.StatusCode)
-						return
-					}
-					results <- result{mode: mode, ttft: elapsed}
-				}(target.mode, target.url)
-			}
-		}
-		close(start)
-		wg.Wait()
-		close(results)
-		close(errs)
-		for err := range errs {
-			t.Fatal(err)
-		}
-		samples := map[string][]time.Duration{}
-		for res := range results {
-			samples[res.mode] = append(samples[res.mode], res.ttft)
-		}
-		auditCount := func(raw, source, classification string) int {
-			count := 0
-			for _, line := range strings.Split(raw, "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" {
-					continue
-				}
-				var obj map[string]any
-				if err := json.Unmarshal([]byte(line), &obj); err != nil {
-					continue
-				}
-				if obj["msg"] == "router.dispatch" &&
-					obj["classificationSource"] == source &&
-					obj["classification"] == classification {
-					count++
-				}
-			}
-			return count
-		}
-		if got := auditCount(detectorLogs.String(), "detector", "pii"); got != perMode {
-			t.Fatalf("detector audits with classificationSource=detector classification=pii = %d, want %d", got, perMode)
-		}
-		if got := auditCount(headerOnlyLogs.String(), "detector", "pii"); got != 0 {
-			t.Errorf("header-only audits with detector classification = %d, want 0", got)
-		}
-		median := func(values []time.Duration) time.Duration {
-			if len(values) == 0 {
-				t.Fatalf("no TTFT samples")
-			}
-			sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
-			return values[len(values)/2]
-		}
-		headerMedian := median(samples["header-only"])
-		detectorMedian := median(samples["detector"])
-		delta := detectorMedian - headerMedian
-		t.Logf("round %d: median TTFT header-only=%s detector=%s delta=%s budget=%s", round, headerMedian, detectorMedian, delta, ttftBudget)
-		return delta
+	body, err := json.Marshal(chatBody(strings.Repeat("benign request text ", responseBytes/20) + " SSN 123-45-6789"))
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
 	}
-	// A shared runner's scheduling noise can push one round over the budget;
-	// a real regression is over it in every round.
-	var deltas []time.Duration
-	for round := 1; round <= ttftBudgetRounds; round++ {
-		delta := measureRound(round)
-		if delta <= ttftBudget {
-			return
-		}
-		deltas = append(deltas, delta)
+	client := &http.Client{Timeout: 5 * time.Second}
+	type result struct {
+		mode string
+		ttft time.Duration
 	}
-	t.Errorf("detector median TTFT regression exceeds budget %s in all %d rounds: %v", ttftBudget, ttftBudgetRounds, deltas)
+	results := make(chan result, perMode*2)
+	errs := make(chan error, perMode*2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, target := range []struct {
+		mode string
+		url  string
+	}{
+		{mode: "header-only", url: headerOnly.URL},
+		{mode: "detector", url: detector.URL},
+	} {
+		for i := 0; i < perMode; i++ {
+			wg.Add(1)
+			go func(mode, baseURL string) {
+				defer wg.Done()
+				<-start
+				req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions", bytes.NewReader(body))
+				if err != nil {
+					errs <- err
+					return
+				}
+				req.Header.Set("Content-Type", "application/json")
+				begin := time.Now()
+				resp, err := client.Do(req)
+				elapsed := time.Since(begin)
+				if err != nil {
+					errs <- fmt.Errorf("%s request: %w", mode, err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					errs <- fmt.Errorf("%s status: %d", mode, resp.StatusCode)
+					return
+				}
+				results <- result{mode: mode, ttft: elapsed}
+			}(target.mode, target.url)
+		}
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	samples := map[string][]time.Duration{}
+	for res := range results {
+		samples[res.mode] = append(samples[res.mode], res.ttft)
+	}
+	auditCount := func(raw, source, classification string) int {
+		count := 0
+		for _, line := range strings.Split(raw, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var obj map[string]any
+			if err := json.Unmarshal([]byte(line), &obj); err != nil {
+				continue
+			}
+			if obj["msg"] == "router.dispatch" &&
+				obj["classificationSource"] == source &&
+				obj["classification"] == classification {
+				count++
+			}
+		}
+		return count
+	}
+	if got := auditCount(detectorLogs.String(), "detector", "pii"); got != perMode {
+		t.Fatalf("detector audits with classificationSource=detector classification=pii = %d, want %d", got, perMode)
+	}
+	if got := auditCount(headerOnlyLogs.String(), "detector", "pii"); got != 0 {
+		t.Errorf("header-only audits with detector classification = %d, want 0", got)
+	}
+	median := func(values []time.Duration) time.Duration {
+		if len(values) == 0 {
+			t.Fatalf("no TTFT samples")
+		}
+		sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+		return values[len(values)/2]
+	}
+	headerMedian := median(samples["header-only"])
+	detectorMedian := median(samples["detector"])
+	delta := detectorMedian - headerMedian
+	t.Logf("median TTFT header-only=%s detector=%s delta=%s budget=%s", headerMedian, detectorMedian, delta, ttftBudget)
+	if delta > ttftBudget {
+		t.Errorf("detector median TTFT regression = %s, exceeds budget %s", delta, ttftBudget)
+	}
 }
 
 func TestProxyHybridMetricClassificationLabelBounded(t *testing.T) {
