@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
@@ -351,15 +352,7 @@ func (a *MetalAgent) updateMemoryPressureCondition(
 		// Tests that don't wire a client should still exercise eviction logic.
 		return nil
 	}
-	isvc := &inferencev1alpha1.InferenceService{}
 	key := types.NamespacedName{Namespace: p.Namespace, Name: p.Name}
-	if err := a.config.K8sClient.Get(ctx, key, isvc); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("get InferenceService: %w", err)
-	}
-
 	status := metav1.ConditionFalse
 	reason := ReasonMemoryNormal
 	switch level {
@@ -377,16 +370,26 @@ func (a *MetalAgent) updateMemoryPressureCondition(
 		reason = ReasonEvicted
 	}
 
-	meta.SetStatusCondition(&isvc.Status.Conditions, metav1.Condition{
-		Type:               ConditionMemoryPressure,
-		Status:             status,
-		ObservedGeneration: isvc.Generation,
-		LastTransitionTime: metav1.Now(),
-		Reason:             reason,
-		Message:            message,
+	// Other writers race this status update; a conflict re-reads the
+	// InferenceService and sets the condition on the fresh copy.
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		isvc := &inferencev1alpha1.InferenceService{}
+		if err := a.config.K8sClient.Get(ctx, key, isvc); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("get InferenceService: %w", err)
+		}
+		meta.SetStatusCondition(&isvc.Status.Conditions, metav1.Condition{
+			Type:               ConditionMemoryPressure,
+			Status:             status,
+			ObservedGeneration: isvc.Generation,
+			LastTransitionTime: metav1.Now(),
+			Reason:             reason,
+			Message:            message,
+		})
+		return a.config.K8sClient.Status().Update(ctx, isvc)
 	})
-
-	return a.config.K8sClient.Status().Update(ctx, isvc)
 }
 
 // withdrawStoppingEndpoint flips the endpoint of an engine the agent is about

@@ -116,6 +116,74 @@ func TestHandleMemoryPressure_ConditionPatchedOnTransition(t *testing.T) {
 	}
 }
 
+// TestUpdateMemoryPressureCondition_RetriesOnConflict: another writer changes
+// the InferenceService between the agent's read and its status update, so the
+// first update is a resourceVersion conflict. The condition still lands, from
+// both the watchdog tick and the unblock path, and is recorded as observed.
+func TestUpdateMemoryPressureCondition_RetriesOnConflict(t *testing.T) {
+	for name, setCondition := range map[string]func(a *MetalAgent){
+		"watchdog tick": func(a *MetalAgent) {
+			a.processes["default/svc-a"] = &ManagedProcess{
+				Name: "svc-a", Namespace: "default", ModelPath: "/m.gguf",
+				Priority: "normal", StartedAt: time.Now(),
+			}
+			a.handleMemoryPressure(context.Background(), MemoryPressureWarning, MemoryStats{
+				TotalMemory: 100 << 30, TotalFootprint: 25 << 30,
+			})
+		},
+		"unblock": func(a *MetalAgent) {
+			a.lastPressureLevel = MemoryPressureWarning
+			a.markUnblockedCondition(context.Background(), "default/svc-a")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			statusUpdates := 0
+			funcs := &interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+					opts ...client.SubResourceUpdateOption) error {
+					statusUpdates++
+					if statusUpdates == 1 {
+						other := &inferencev1alpha1.InferenceService{}
+						if err := c.Get(ctx, client.ObjectKeyFromObject(obj), other); err != nil {
+							return err
+						}
+						other.Labels = map[string]string{"written-by": "another-writer"}
+						if err := c.Update(ctx, other); err != nil {
+							return err
+						}
+					}
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				},
+			}
+			a := newPressureTestAgentWithInterceptor(t, funcs, newPressureTestISvc("svc-a", "normal"))
+
+			setCondition(a)
+
+			if statusUpdates != 2 {
+				t.Errorf("status updates = %d, want 2 (a conflict, then the retry)", statusUpdates)
+			}
+			got := &inferencev1alpha1.InferenceService{}
+			if err := a.config.K8sClient.Get(context.Background(),
+				types.NamespacedName{Namespace: "default", Name: "svc-a"}, got); err != nil {
+				t.Fatalf("get isvc: %v", err)
+			}
+			cond := meta.FindStatusCondition(got.Status.Conditions, ConditionMemoryPressure)
+			if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != ReasonMemoryWarning {
+				t.Fatalf("MemoryPressure condition = %+v, want True %s", cond, ReasonMemoryWarning)
+			}
+			if got.Labels["written-by"] != "another-writer" {
+				t.Errorf("labels = %v, want the other writer's change kept", got.Labels)
+			}
+			a.mu.Lock()
+			observed, ok := a.pressureObserved["default/svc-a"]
+			a.mu.Unlock()
+			if !ok || observed != MemoryPressureWarning {
+				t.Errorf("pressureObserved = %v (set %v), want Warning", observed, ok)
+			}
+		})
+	}
+}
+
 // TestHandleMemoryPressure_NoEvictionAtWarning ensures that under Warning
 // pressure we surface the condition but do NOT kill any processes — the user
 // should get a warning before we start tearing things down.
