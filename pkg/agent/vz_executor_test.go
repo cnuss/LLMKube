@@ -19,12 +19,15 @@ package agent
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -703,5 +706,115 @@ func TestVZExecutorRefusesAModelOverTheGPUWindow(t *testing.T) {
 		!strings.Contains(got.Status.SchedulingMessage, formatMemory(vm.SharedMemoryWindowBytes)) {
 		t.Errorf("status = %q %q, want %s naming the window", got.Status.SchedulingStatus,
 			got.Status.SchedulingMessage, EventReasonExecutorNotAvailable)
+	}
+}
+
+// initramfsPruneAgent is an agent with a VM image store holding a stale
+// initramfs and the one the adopted VM engine "default/svc" booted, which
+// running adds to its processes.
+func initramfsPruneAgent(t *testing.T, running *ManagedProcess) (a *MetalAgent, stalePath, bootedPath string,
+	logs *observer.ObservedLogs) {
+	t.Helper()
+	vmStateDir := t.TempDir()
+	core, logs := observer.New(zap.InfoLevel)
+	a = &MetalAgent{
+		vmStateDir:   vmStateDir,
+		vmImageStore: filepath.Join(vmStateDir, "images"),
+		processes:    map[string]*ManagedProcess{"default/svc": running},
+		logger:       zap.New(core).Sugar(),
+	}
+	cacheDir := filepath.Join(a.vmImageStore, "initramfs")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stalePath = filepath.Join(cacheDir, "aaaa-1111111111111111.cpio")
+	bootedPath = filepath.Join(cacheDir, "bbbb-2222222222222222.cpio")
+	for _, initramfsPath := range []string{stalePath, bootedPath} {
+		if err := os.WriteFile(initramfsPath, make([]byte, 4), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a, stalePath, bootedPath, logs
+}
+
+func TestRemoveUnusedVMInitramfs_KeepsWhatAnAdoptedVMBooted(t *testing.T) {
+	adopted := &ManagedProcess{Name: "svc", Namespace: "default", PID: vmEnginePID, Adopted: true,
+		Executor: inferencev1alpha1.ExecutorVZ}
+	a, stalePath, bootedPath, logs := initramfsPruneAgent(t, adopted)
+	serviceStateDir := vmServiceStateDir(a.vmStateDir, "default", "svc")
+	if err := os.MkdirAll(serviceStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.RecordBootedInitramfs(serviceStateDir, bootedPath); err != nil {
+		t.Fatal(err)
+	}
+
+	a.removeUnusedVMInitramfs()
+	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
+		t.Errorf("unused initramfs kept: %v", err)
+	}
+	if _, err := os.Stat(bootedPath); err != nil {
+		t.Errorf("the adopted VM's initramfs removed: %v", err)
+	}
+	summary := logs.FilterMessage("removed unused VM initramfs files").All()
+	if len(summary) != 1 {
+		t.Fatalf("got %d summary lines, want 1", len(summary))
+	}
+	if fields := summary[0].ContextMap(); fields["files"] != int64(1) || fields["bytesFreed"] != int64(4) {
+		t.Errorf("summary fields = %v, want 1 file and 4 bytes freed", fields)
+	}
+}
+
+func TestRemoveUnusedVMInitramfs_ReadsTheBootFromAnOlderVMsLog(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), vmLogName+"-default-svc.log")
+	adopted := &ManagedProcess{Name: "svc", Namespace: "default", PID: vmEnginePID, Adopted: true, logPath: logPath}
+	a, stalePath, bootedPath, _ := initramfsPruneAgent(t, adopted)
+	vmLog := "llmkube-vm: image ghcr.io/ggml-org/llama.cpp:server (sha256:bbbb), initramfs " + bootedPath + "\n"
+	if err := os.WriteFile(logPath, []byte(vmLog), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a.removeUnusedVMInitramfs()
+	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
+		t.Errorf("unused initramfs kept: %v", err)
+	}
+	if _, err := os.Stat(bootedPath); err != nil {
+		t.Errorf("the initramfs the VM's log names removed: %v", err)
+	}
+}
+
+func TestRemoveUnusedVMInitramfs_KeepsEveryOneWhenAVMBootIsUnknown(t *testing.T) {
+	adopted := &ManagedProcess{Name: "svc", Namespace: "default", PID: vmEnginePID, Adopted: true,
+		Executor: inferencev1alpha1.ExecutorVZ}
+	a, stalePath, bootedPath, logs := initramfsPruneAgent(t, adopted)
+
+	a.removeUnusedVMInitramfs()
+	for _, kept := range []string{stalePath, bootedPath} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s removed: %v", kept, err)
+		}
+	}
+	if logs.FilterMessage("keeping every VM initramfs: the initramfs a VM engine booted is unknown").Len() != 1 {
+		t.Error("no warning names the VM engine whose boot is unknown")
+	}
+}
+
+func TestRemoveUnusedVMInitramfs_NativeEngineAndNoStore(t *testing.T) {
+	native := &ManagedProcess{Name: "svc", Namespace: "default", PID: vmEnginePID, Runtime: runtimeLlamaServer}
+	a, stalePath, _, _ := initramfsPruneAgent(t, native)
+	a.removeUnusedVMInitramfs()
+	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
+		t.Errorf("a native engine kept an unused initramfs: %v", err)
+	}
+
+	core, logs := observer.New(zap.InfoLevel)
+	vmStateDir := t.TempDir()
+	withoutStore := &MetalAgent{vmStateDir: vmStateDir, vmImageStore: filepath.Join(vmStateDir, "images"),
+		processes: map[string]*ManagedProcess{}, logger: zap.New(core).Sugar()}
+	withoutStore.removeUnusedVMInitramfs()
+	withoutVMExecutor := &MetalAgent{logger: zap.New(core).Sugar()}
+	withoutVMExecutor.removeUnusedVMInitramfs()
+	if logs.Len() != 0 {
+		t.Errorf("an agent without an image store logged %v", logs.All())
 	}
 }

@@ -117,6 +117,9 @@ func Run(opts *Options) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if err := RecordBootedInitramfs(opts.StateDir, image.Initramfs); err != nil {
+		return 1, err
+	}
 
 	var gpu *metalGPUDevice
 	if opts.MetalGPU {

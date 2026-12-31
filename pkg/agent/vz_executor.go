@@ -415,3 +415,51 @@ func (a *MetalAgent) removeStaleVMKernels() {
 		a.logger.Warnw("failed to remove stale API Remoting host libraries", "error", err)
 	}
 }
+
+// removeUnusedVMInitramfs deletes the VM root filesystems in the image store
+// that no adopted engine's VM booted and no image reference last resolved
+// to (vm.RemoveUnusedInitramfs). A VM engine whose booted initramfs is
+// recorded nowhere keeps every initramfs. A VM engine is one under
+// spec.executor vz or one logging to a VM log, for an adopted engine whose
+// executor is unknown.
+func (a *MetalAgent) removeUnusedVMInitramfs() {
+	if a.vmImageStore == "" {
+		return
+	}
+	var bootedInitramfsPaths []string
+	unknownBootKey := ""
+	a.mu.RLock()
+	for key, p := range a.processes {
+		if initramfsPath, ok := vm.ReadBootedInitramfs(vmServiceStateDir(a.vmStateDir, p.Namespace, p.Name)); ok {
+			bootedInitramfsPaths = append(bootedInitramfsPaths, initramfsPath)
+			continue
+		}
+		if p.Executor != inferencev1alpha1.ExecutorVZ && !strings.HasPrefix(filepath.Base(p.logPath), vmLogName+"-") {
+			continue
+		}
+		if initramfsPath, ok := vm.BootedInitramfsFromVMLog(p.logPath); ok {
+			bootedInitramfsPaths = append(bootedInitramfsPaths, initramfsPath)
+			continue
+		}
+		unknownBootKey = key
+		break
+	}
+	a.mu.RUnlock()
+	if unknownBootKey != "" {
+		a.logger.Warnw("keeping every VM initramfs: the initramfs a VM engine booted is unknown",
+			"key", unknownBootKey)
+		return
+	}
+	removed, errs := vm.RemoveUnusedInitramfs(a.vmImageStore, bootedInitramfsPaths)
+	for _, err := range errs {
+		a.logger.Warnw("failed to remove an unused VM initramfs", "error", err)
+	}
+	var bytesFreed int64
+	for _, initramfs := range removed {
+		bytesFreed += initramfs.Bytes
+		a.logger.Infow("removed an unused VM initramfs", "path", initramfs.Path, "bytes", initramfs.Bytes)
+	}
+	if len(removed) > 0 {
+		a.logger.Infow("removed unused VM initramfs files", "files", len(removed), "bytesFreed", bytesFreed)
+	}
+}

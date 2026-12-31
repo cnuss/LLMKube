@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
@@ -177,4 +179,35 @@ func TestWatchAdoptedContainers_HandlesTheExit(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("the adopted container's exit was not handled")
+}
+
+func TestAdoptEngines_LogsTheContainerOfAContainerEngine(t *testing.T) {
+	a, containers := containerAdoptAgent(t)
+	core, logs := observer.New(zap.InfoLevel)
+	a.logger = zap.New(core).Sugar()
+	writeContainerRecord(t, a, "running", "c-running", readyPathPort(t), "hash")
+	containers.add(containerState{ID: "c-running", Name: "llmkube-default-running", Running: true,
+		Labels: containerLabelsFor("running", "hash")})
+
+	if adopted := a.adoptEngines(context.Background()); !adopted["default/running"] {
+		t.Fatalf("adopted = %v, want the running container", adopted)
+	}
+	entries := logs.FilterMessage("adopted engine from a previous agent process").All()
+	if len(entries) != 1 {
+		t.Fatalf("got %d adoption lines, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["containerID"] != "c-running" || fields["container"] != "llmkube-default-running" {
+		t.Errorf("adoption line fields = %v, want the container's ID and name", fields)
+	}
+	if _, logged := fields["pid"]; logged {
+		t.Errorf("adoption line of a container engine logs pid %v", fields["pid"])
+	}
+}
+
+func TestEngineIdentityLogFields_ProcessEngineKeepsThePID(t *testing.T) {
+	got := engineIdentityLogFields(engineRecord{PID: 4242})
+	if len(got) != 2 || got[0] != "pid" || got[1] != 4242 {
+		t.Errorf("engineIdentityLogFields of a process engine = %v, want pid 4242", got)
+	}
 }

@@ -22,13 +22,14 @@ const (
 // startAdoption adopts the engines a previous agent process left running and
 // seeds the watcher with their keys, so its first poll stops an adopted engine
 // whose service this agent no longer watches, and removes guest kernels an
-// earlier agent version extracted, engine images no adopted engine runs and
-// the agent's containers no adopted engine runs in. Start calls it before the
-// watcher runs.
+// earlier agent version extracted, VM root filesystems no adopted engine
+// booted, engine images no adopted engine runs and the agent's containers no
+// adopted engine runs in. Start calls it before the watcher runs.
 func (a *MetalAgent) startAdoption(ctx context.Context) map[string]bool {
 	adopted := a.adoptEngines(ctx)
 	a.removeStrayContainers(ctx)
 	a.removeStaleVMKernels()
+	a.removeUnusedVMInitramfs()
 	a.removeUnusedEngineImages()
 	if a.watcher != nil {
 		a.watcher.SeedSeen(adopted)
@@ -64,7 +65,7 @@ func (a *MetalAgent) adoptEngines(ctx context.Context) map[string]bool {
 		if outcome == adoptionAdopted {
 			adopted[key] = true
 			a.logger.Infow("adopted engine from a previous agent process",
-				"key", key, "pid", rec.PID, "port", rec.Port, "runtime", rec.Runtime)
+				append(engineIdentityLogFields(rec), "key", key, "port", rec.Port, "runtime", rec.Runtime)...)
 			continue
 		}
 		if !keepRecord {
@@ -72,7 +73,8 @@ func (a *MetalAgent) adoptEngines(ctx context.Context) map[string]bool {
 				a.logger.Warnw("failed to remove engine record", "key", key, "error", err)
 			}
 		}
-		a.logger.Infow("did not adopt engine", "key", key, "pid", rec.PID, "outcome", outcome)
+		a.logger.Infow("did not adopt engine",
+			append(engineIdentityLogFields(rec), "key", key, "outcome", outcome)...)
 	}
 	a.mu.Lock()
 	a.adopted = adopted
@@ -81,6 +83,16 @@ func (a *MetalAgent) adoptEngines(ctx context.Context) map[string]bool {
 	a.mu.Unlock()
 	a.updateKeepAwake()
 	return adopted
+}
+
+// engineIdentityLogFields are the log fields naming rec's engine: the
+// container's ID and name for a container engine, which has no host pid,
+// and the pid otherwise.
+func engineIdentityLogFields(rec engineRecord) []any {
+	if rec.MetalRuntime != nil && rec.MetalRuntime.Container != nil {
+		return []any{"containerID", rec.MetalRuntime.Container.ID, "container", rec.MetalRuntime.Container.Name}
+	}
+	return []any{"pid", rec.PID}
 }
 
 // adoptOne applies the adoption decision table to one record and, for an
