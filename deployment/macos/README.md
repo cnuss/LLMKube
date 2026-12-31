@@ -1084,6 +1084,47 @@ command's per-Mac Role also carries the self-scoped rules joining needs.
 exactly the agent's shared calls and no Lease rule. Deleting the Mac's
 ServiceAccount revokes every token minted for it.
 
+### ServiceAccount tokens for MetalRuntime engines
+
+A MetalRuntime that sets `spec.serviceAccountToken` gives each engine a token
+of its InferenceService's `spec.serviceAccountName`, which the agent mints with
+TokenRequest (`serviceaccounts/token` `create`) and renews. Neither the shared
+Role nor the per-Mac Role grants that: grant it per ServiceAccount, in the
+InferenceService's namespace, with `resourceNames`, so the host mints tokens
+for exactly the ServiceAccounts you list and no others:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: llmkube-metal-mac-studio-serviceaccount-tokens
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["embedder"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: llmkube-metal-mac-studio-serviceaccount-tokens
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: llmkube-metal-mac-studio-serviceaccount-tokens
+subjects:
+  - kind: ServiceAccount
+    name: llmkube-metal-mac-studio
+```
+
+The Helm chart renders the same pair from `metalAgent.serviceAccountTokens`.
+Never grant `serviceaccounts/token` without `resourceNames`: that lets the
+host mint a token for every ServiceAccount in the namespace. A start the Role
+does not cover is refused with `ServiceAccountTokenNotAvailable`, naming the
+ServiceAccount and the namespace. See
+[ServiceAccount tokens](https://llmkube.com/docs/guides/macos-metal#serviceaccount-tokens)
+in the macOS Metal guide.
+
 ### `--host-ip` flag (remote cluster)
 
 When your Kubernetes cluster runs on a different machine (Linux server, cloud, etc.), the Metal Agent needs to register the Mac's reachable IP address so that the in-cluster relay can reach the agent's ingress (see "Network exposure" under "Security model"):

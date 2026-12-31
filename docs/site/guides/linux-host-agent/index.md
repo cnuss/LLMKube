@@ -492,6 +492,11 @@ What the container gets:
   directory the agent's `--allowed-volume-roots` names (comma-separated
   absolute directories that exist; none by default), or the start is refused
   with `VolumeNotAllowed`. `containerPath` may not be `/models` or below it.
+- **A ServiceAccount token, read-only.** With the MetalRuntime's
+  `spec.serviceAccountToken`, the token's directory is mounted read-only at
+  `/run/llmkube/serviceaccount`, and `{serviceAccountTokenPath}` is
+  `/run/llmkube/serviceaccount/token` there (see
+  [ServiceAccount tokens](/docs/guides/macos-metal#serviceaccount-tokens)).
 - **No restart policy.** The agent is the container's only owner: it stops
   it with `podman stop` within the MetalRuntime's
   `terminationGracePeriodSeconds`, removes it, and waits until podman no
