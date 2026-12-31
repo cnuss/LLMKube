@@ -111,11 +111,12 @@ func forbiddenTokenRequest(name string) error {
 }
 
 // tokenMetalRuntime is a binary MetalRuntime "laya" whose engine reads a
-// token for audience code.nuss.io from {serviceAccountTokenPath}.
+// token for audience code.nuss.io from {serviceAccountTokenPath}, at path
+// token in its token directory.
 func tokenMetalRuntime() *inferencev1alpha1.MetalRuntime {
 	mr := testMetalRuntime("laya", "fake-engine", "--token-file", "{serviceAccountTokenPath}")
-	mr.Spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{
-		Audience: "code.nuss.io", ExpirationSeconds: ptr.To[int64](1800)}
+	mr.Spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{
+		Audience: "code.nuss.io", ExpirationSeconds: ptr.To[int64](1800), Path: "token"}
 	return mr
 }
 
@@ -222,7 +223,8 @@ func newRenewerFixture(t *testing.T) *renewerFixture {
 	issued := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	f := &renewerFixture{clock: &testClock{now: issued}, issued: issued}
 	f.recorder = &tokenRequestRecorder{issuedAt: f.clock.Now}
-	path := filepath.Join(t.TempDir(), "pi5", "laya", serviceAccountTokenFileName)
+	dir := filepath.Join(t.TempDir(), "pi5", "laya")
+	path := filepath.Join(dir, "token")
 	f.first = serviceAccountJWT("pi5", "laya", issued, time.Hour)
 	if err := writeServiceAccountTokenFile(path, f.first); err != nil {
 		t.Fatal(err)
@@ -231,7 +233,7 @@ func newRenewerFixture(t *testing.T) *renewerFixture {
 		client:    fake.NewClientBuilder().WithScheme(newTestScheme()).WithInterceptorFuncs(f.recorder.funcs()).Build(),
 		namespace: "pi5",
 		projection: serviceAccountTokenProjection{ServiceAccountName: "laya", Audience: "code.nuss.io",
-			ExpirationSeconds: 3600, Path: path},
+			ExpirationSeconds: 3600, Dir: dir, Path: "token"},
 		now:        f.clock.Now,
 		logger:     newNopLogger(),
 		writeToken: func(token string) error { return writeServiceAccountTokenFile(path, token) },
@@ -244,7 +246,7 @@ func newRenewerFixture(t *testing.T) *renewerFixture {
 
 func (f *renewerFixture) tokenFile(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(f.renewer.projection.Path)
+	raw, err := os.ReadFile(f.renewer.projection.hostTokenPath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +342,7 @@ func TestServiceAccountTokenRenewer_StopsForAStoppedEngine(t *testing.T) {
 // The file is replaced by a rename, 0600 in a 0700 directory: a reader that
 // opened the old file keeps reading the old token whole.
 func TestWriteServiceAccountTokenFile_AtomicAndPrivate(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pi5", "laya", serviceAccountTokenFileName)
+	path := filepath.Join(t.TempDir(), "pi5", "laya", "token")
 	if err := writeServiceAccountTokenFile(path, "first"); err != nil {
 		t.Fatal(err)
 	}
@@ -402,9 +404,20 @@ func TestMetalRuntimeEnvEntries_ServiceAccountTokenPath(t *testing.T) {
 
 func TestValidateMetalRuntime_ServiceAccountToken(t *testing.T) {
 	daemon := testDaemonMetalRuntime("magnitude", 10100, "/v1")
-	daemon.Spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
+	daemon.Spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token"}
 	short := tokenMetalRuntime()
 	short.Spec.ServiceAccountToken.ExpirationSeconds = ptr.To[int64](599)
+	long := tokenMetalRuntime()
+	long.Spec.ServiceAccountToken.ExpirationSeconds = ptr.To[int64](1<<32 + 1)
+	noAudience := tokenMetalRuntime()
+	noAudience.Spec.ServiceAccountToken.Audience = ""
+	user := tokenMetalRuntime()
+	user.Spec.ServiceAccountToken.User = ptr.To[int64](1000)
+	withPath := func(tokenPath string) *inferencev1alpha1.MetalRuntime {
+		mr := tokenMetalRuntime()
+		mr.Spec.ServiceAccountToken.Path = tokenPath
+		return mr
+	}
 	volume := tokenMetalRuntime()
 	volume.Spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
 		{HostPath: "/srv/x", ContainerPath: "/run/llmkube/serviceaccount/x"}}
@@ -417,6 +430,15 @@ func TestValidateMetalRuntime_ServiceAccountToken(t *testing.T) {
 	}{
 		"daemon":                  {daemon, "the agent starts no daemon"},
 		"expiration under 600":    {short, "expirationSeconds 599 is under the minimum of 600"},
+		"expiration over 2^32":    {long, "expirationSeconds 4294967297 is over the maximum of 4294967296"},
+		"no audience":             {noAudience, "spec.serviceAccountToken.audience is empty"},
+		"user":                    {user, "spec.serviceAccountToken.user is not supported"},
+		"empty path":              {withPath(""), "spec.serviceAccountToken.path: must not be empty"},
+		"absolute path":           {withPath("/etc/token"), "must be a relative path"},
+		"backstep path":           {withPath("../token"), "must not start with '..'"},
+		"inner backstep path":     {withPath("a/../../token"), "must not contain '..'"},
+		"trailing backstep path":  {withPath("a/.."), "must not contain '..'"},
+		"reserved path":           {withPath("..data"), "must not start with '..'"},
 		"volume at the token dir": {volume, "where the agent mounts the serviceAccountToken"},
 		"args without token":      {argsWithout, "spec.serviceAccountToken is not set"},
 		"env without token":       {envWithout, "spec.serviceAccountToken is not set"},
@@ -428,8 +450,10 @@ func TestValidateMetalRuntime_ServiceAccountToken(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newResolvedMetalRuntime("laya", tokenMetalRuntime().Spec); err != nil {
-		t.Errorf("a valid serviceAccountToken is refused: %v", err)
+	for _, tokenPath := range []string{"token", "auth/token", "a..b/token", "./token"} {
+		if _, err := newResolvedMetalRuntime("laya", withPath(tokenPath).Spec); err != nil {
+			t.Errorf("a serviceAccountToken at path %q is refused: %v", tokenPath, err)
+		}
 	}
 }
 
@@ -472,10 +496,11 @@ func TestEnsureProcess_MintsTheServiceAccountToken(t *testing.T) {
 		t.Errorf("TokenRequest = %+v, want default/laya for code.nuss.io, 1800s", r)
 	}
 	token := ex.lastCfg.ServiceAccountToken
-	wantPath := filepath.Join(a.serviceAccountTokenDir, "default", "svc", serviceAccountTokenFileName)
-	if token == nil || token.Token != requests[0].token || token.Projection.Path != wantPath ||
-		token.Projection.ServiceAccountName != "laya" || token.Projection.ExpirationSeconds != 1800 {
-		t.Errorf("executor token = %+v, want the minted token for %s", token, wantPath)
+	wantDir := filepath.Join(a.serviceAccountTokenDir, "default", "svc")
+	if token == nil || token.Token != requests[0].token || token.Projection.Dir != wantDir ||
+		token.Projection.Path != "token" || token.Projection.ServiceAccountName != "laya" ||
+		token.Projection.ExpirationSeconds != 1800 {
+		t.Errorf("executor token = %+v, want the minted token at token in %s", token, wantDir)
 	}
 }
 
@@ -587,7 +612,8 @@ func TestDeleteProcess_RemovesTheServiceAccountToken(t *testing.T) {
 	if err := a.ensureProcess(context.Background(), isvc); err != nil {
 		t.Fatalf("ensureProcess: %v", err)
 	}
-	path := ex.lastCfg.ServiceAccountToken.Projection.Path
+	projection := ex.lastCfg.ServiceAccountToken.Projection
+	path := projection.hostTokenPath()
 	if err := writeServiceAccountTokenFile(path, ex.lastCfg.ServiceAccountToken.Token); err != nil {
 		t.Fatal(err)
 	}
@@ -601,8 +627,7 @@ func TestDeleteProcess_RemovesTheServiceAccountToken(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(a.serviceAccountTokenDir, "default")); !os.IsNotExist(err) {
 		t.Errorf("empty namespace directory after the stop: %v, want it removed", err)
 	}
-	proc.MetalRuntime = &metalRuntimeEngine{ServiceAccountToken: &serviceAccountTokenProjection{
-		ServiceAccountName: "laya", Audience: "code.nuss.io", ExpirationSeconds: 3600, Path: path}}
+	proc.MetalRuntime = &metalRuntimeEngine{ServiceAccountToken: &projection}
 	renewCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	a.renewServiceAccountToken(renewCtx, "default/svc", proc)
@@ -622,13 +647,14 @@ func TestAdopt_RenewsTheServiceAccountTokenOfAnAdoptedEngine(t *testing.T) {
 	if err := a.config.K8sClient.Create(context.Background(), tokenMetalRuntime()); err != nil {
 		t.Fatal(err)
 	}
-	path := serviceAccountTokenPath(a.serviceAccountTokenDir, "default", "svc")
+	dir := serviceAccountTokenEngineDir(a.serviceAccountTokenDir, "default", "svc")
+	path := filepath.Join(dir, "token")
 	expired := serviceAccountJWT("default", "laya", time.Now().Add(-2*time.Hour), time.Hour)
 	if err := writeServiceAccountTokenFile(path, expired); err != nil {
 		t.Fatal(err)
 	}
 	engine := &metalRuntimeEngine{Name: "laya", Digest: "d", ServiceAccountToken: &serviceAccountTokenProjection{
-		ServiceAccountName: "laya", Audience: "code.nuss.io", ExpirationSeconds: 1800, Path: path}}
+		ServiceAccountName: "laya", Audience: "code.nuss.io", ExpirationSeconds: 1800, Dir: dir, Path: "token"}}
 	if err := a.engineRecords.WriteProvisional("default", "svc", "laya", SpawnedProcess{
 		PID: 4242, PGID: 4242, Port: 18080, Executable: "/bin/engine", BindHost: engineBindHost, MetalRuntime: engine,
 	}); err != nil {
@@ -638,6 +664,10 @@ func TestAdopt_RenewsTheServiceAccountTokenOfAnAdoptedEngine(t *testing.T) {
 		MetalRuntime: engine, SpecHash: "h"})
 	if !a.adoptEngines(context.Background())["default/svc"] {
 		t.Fatal("engine not adopted")
+	}
+	if got := a.processes["default/svc"].MetalRuntime.ServiceAccountToken; got == nil || got.Dir != dir ||
+		got.Path != "token" {
+		t.Fatalf("adopted projection = %+v, want path token in %s", got, dir)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -657,6 +687,23 @@ func TestAdopt_RenewsTheServiceAccountTokenOfAnAdoptedEngine(t *testing.T) {
 			t.Fatalf("the adopted engine's expired token was not renewed (requests %d)", len(recorder.recorded()))
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A nested path is written under parent directories the agent creates 0700.
+func TestWriteServiceAccountTokenFile_NestedPath(t *testing.T) {
+	projection := serviceAccountTokenProjection{Dir: filepath.Join(t.TempDir(), "pi5", "laya"), Path: "auth/token"}
+	if err := writeServiceAccountTokenFile(projection.hostTokenPath(), "minted"); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(projection.Dir, "auth", "token")); err != nil || string(raw) != "minted" {
+		t.Fatalf("token file = %q, %v; want minted at auth/token", raw, err)
+	}
+	if info, err := os.Stat(filepath.Join(projection.Dir, "auth")); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("parent directory %v, want mode 0700", err)
+	}
+	if got := projection.containerTokenPath(); got != "/run/llmkube/serviceaccount/auth/token" {
+		t.Errorf("container path = %q, want /run/llmkube/serviceaccount/auth/token", got)
 	}
 }
 
@@ -708,11 +755,13 @@ func TestMetalRuntimeStartProcess_WritesTheTokenAndPassesItsPath(t *testing.T) {
 			"exec sleep 60\n")
 	cfg.MetalRuntime.Spec.Args = []string{"--token-file", "{serviceAccountTokenPath}"}
 	cfg.MetalRuntime.Spec.Env = map[string]string{"TOKEN_FILE": "{serviceAccountTokenPath}"}
-	cfg.MetalRuntime.Spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
-	path := filepath.Join(t.TempDir(), "ns", "isvc", serviceAccountTokenFileName)
+	cfg.MetalRuntime.Spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a",
+		Path: "auth/token"}
+	dir := filepath.Join(t.TempDir(), "ns", "isvc")
+	path := filepath.Join(dir, "auth", "token")
 	cfg.ServiceAccountToken = &projectedServiceAccountToken{Token: "minted",
 		Projection: serviceAccountTokenProjection{ServiceAccountName: "laya", Audience: "a", ExpirationSeconds: 3600,
-			Path: path}}
+			Dir: dir, Path: "auth/token"}}
 	port := readyPathPort(t)
 	e.allocatePort = func() (int, error) { return port, nil }
 	var spawned SpawnedProcess
@@ -736,7 +785,8 @@ func TestMetalRuntimeStartProcess_WritesTheTokenAndPassesItsPath(t *testing.T) {
 		t.Errorf("token file %v, want mode 0600", err)
 	}
 	if spawned.MetalRuntime == nil || spawned.MetalRuntime.ServiceAccountToken == nil ||
-		spawned.MetalRuntime.ServiceAccountToken.Path != path {
+		spawned.MetalRuntime.ServiceAccountToken.Dir != dir ||
+		spawned.MetalRuntime.ServiceAccountToken.Path != "auth/token" {
 		t.Errorf("spawned record engine = %+v, want the projection recorded for adoption", spawned.MetalRuntime)
 	}
 }
@@ -747,18 +797,20 @@ func TestMetalRuntimeStartProcess_ContainerMountsTheTokenReadOnly(t *testing.T) 
 	e, cfg, containers, _ := containerExecutorFixture(t)
 	cfg.MetalRuntime.Spec.Args = []string{"--token-file", "{serviceAccountTokenPath}"}
 	cfg.MetalRuntime.Spec.Env = map[string]string{"TOKEN_FILE": "{serviceAccountTokenPath}"}
-	cfg.MetalRuntime.Spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
-	path := filepath.Join(t.TempDir(), "ns", "isvc", serviceAccountTokenFileName)
+	cfg.MetalRuntime.Spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a",
+		Path: "auth/token"}
+	dir := filepath.Join(t.TempDir(), "ns", "isvc")
+	path := filepath.Join(dir, "auth", "token")
 	cfg.ServiceAccountToken = &projectedServiceAccountToken{Token: "minted",
 		Projection: serviceAccountTokenProjection{ServiceAccountName: "laya", Audience: "a", ExpirationSeconds: 3600,
-			Path: path}}
+			Dir: dir, Path: "auth/token"}}
 
 	proc, err := e.StartProcess(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("StartProcess: %v", err)
 	}
 	args := containers.runArgs[0]
-	wantMount := "type=bind,source=" + filepath.Dir(path) + ",destination=/run/llmkube/serviceaccount,ro=true"
+	wantMount := "type=bind,source=" + dir + ",destination=/run/llmkube/serviceaccount,ro=true"
 	var mounts, envs []string
 	for i, arg := range args {
 		switch {
@@ -771,10 +823,10 @@ func TestMetalRuntimeStartProcess_ContainerMountsTheTokenReadOnly(t *testing.T) 
 	if !slices.Contains(mounts, wantMount) {
 		t.Errorf("mounts = %q, want %q", mounts, wantMount)
 	}
-	if !slices.Contains(envs, "TOKEN_FILE=/run/llmkube/serviceaccount/token") {
+	if !slices.Contains(envs, "TOKEN_FILE=/run/llmkube/serviceaccount/auth/token") {
 		t.Errorf("container env = %q, want TOKEN_FILE at the container path", envs)
 	}
-	if !slices.Equal(args[len(args)-2:], []string{"--token-file", "/run/llmkube/serviceaccount/token"}) {
+	if !slices.Equal(args[len(args)-2:], []string{"--token-file", "/run/llmkube/serviceaccount/auth/token"}) {
 		t.Errorf("engine args end %q, want the container path", args[len(args)-2:])
 	}
 	if !slices.Contains(proc.MetalRuntime.Env, "TOKEN_FILE="+path) {

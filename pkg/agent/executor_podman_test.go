@@ -96,20 +96,20 @@ func TestPodmanRunArgs_NoModelNoMemoryLimit(t *testing.T) {
 func TestContainerTemplateValues(t *testing.T) {
 	values := templateValues{ModelPath: "/store/set/model.safetensors", ModelDir: "/store/set", Port: 9000,
 		BindHost: "127.0.0.1"}
-	got := containerTemplateValues(values, metalRuntimeModel{Path: "/store/set/model.safetensors", Dir: "/store/set"})
+	got := containerTemplateValues(values, metalRuntimeModel{Path: "/store/set/model.safetensors", Dir: "/store/set"}, nil)
 	if got.ModelPath != "/models/model.safetensors" || got.ModelDir != "/models" || got.Port != 9000 ||
 		got.BindHost != "127.0.0.1" {
 		t.Errorf("container values = %+v, want the model under /models and the rest as on the host", got)
 	}
-	nested := containerTemplateValues(values, metalRuntimeModel{Path: "/store/set/sub/a.bin", Dir: "/store/set"})
+	nested := containerTemplateValues(values, metalRuntimeModel{Path: "/store/set/sub/a.bin", Dir: "/store/set"}, nil)
 	if nested.ModelPath != "/models/sub/a.bin" {
 		t.Errorf("nested {modelPath} = %q, want /models/sub/a.bin", nested.ModelPath)
 	}
-	dir := containerTemplateValues(values, metalRuntimeModel{Path: "/store/qwen", Dir: "/store/qwen"})
+	dir := containerTemplateValues(values, metalRuntimeModel{Path: "/store/qwen", Dir: "/store/qwen"}, nil)
 	if dir.ModelPath != "/models" {
 		t.Errorf("directory {modelPath} = %q, want /models", dir.ModelPath)
 	}
-	if none := containerTemplateValues(values, metalRuntimeModel{}); none.ModelPath != values.ModelPath {
+	if none := containerTemplateValues(values, metalRuntimeModel{}, nil); none.ModelPath != values.ModelPath {
 		t.Errorf("no model: {modelPath} = %q, want it unchanged", none.ModelPath)
 	}
 }

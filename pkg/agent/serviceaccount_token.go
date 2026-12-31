@@ -21,7 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -39,24 +41,23 @@ import (
 
 const (
 	// serviceAccountTokenDirName is the directory under the agent's state
-	// directory holding <namespace>/<name>/token for each engine.
+	// directory holding <namespace>/<name>, the token directory of each
+	// engine, which spec.serviceAccountToken.path is relative to.
 	serviceAccountTokenDirName = "serviceaccount-tokens"
-	// serviceAccountTokenFileName is the token's file in its engine's
-	// directory.
-	serviceAccountTokenFileName = "token"
 	// containerServiceAccountTokenDir is where a podman engine sees its
-	// token's directory, mounted read-only. The MetalRuntime CRD's
+	// token directory, mounted read-only. The MetalRuntime CRD's
 	// spec.volumes rule names the same path.
-	containerServiceAccountTokenDir  = "/run/llmkube/serviceaccount" //nolint:gosec // G101: a mount path, not a credential
-	containerServiceAccountTokenPath = containerServiceAccountTokenDir + "/" + serviceAccountTokenFileName
+	containerServiceAccountTokenDir = "/run/llmkube/serviceaccount" //nolint:gosec // G101: a mount path, not a credential
 )
 
-// A projected serviceAccountToken volume source's default and minimum
-// lifetime, and the kubelet's renewal rule: at 80% of the lifetime, or at 24
-// hours old.
+// A projected serviceAccountToken volume source's default, minimum and
+// maximum lifetime, and the kubelet's renewal rule: at 80% of the lifetime,
+// or at 24 hours old. The CRD sets no default: the agent applies 3600 to an
+// unset expirationSeconds.
 const (
 	defaultServiceAccountTokenExpirationSeconds int64 = 3600
 	minimumServiceAccountTokenExpirationSeconds int64 = 600
+	maximumServiceAccountTokenExpirationSeconds int64 = 1 << 32
 	serviceAccountTokenRenewalPercentOfLifetime       = 80
 	serviceAccountTokenMaxAge                         = 24 * time.Hour
 )
@@ -88,16 +89,29 @@ var errEngineNotTracked = errors.New("the engine is no longer tracked")
 
 // serviceAccountTokenProjection is the token an engine is given, as the
 // kubelet's projected serviceAccountToken volume source describes one, and
-// the host file it is written to. The engine's record keeps it, so a
-// restarted agent renews the token of an engine it adopts.
+// the host directory its path is relative to. The engine's record keeps it,
+// so a restarted agent renews the token of an engine it adopts.
 type serviceAccountTokenProjection struct {
 	// ServiceAccountName is the InferenceService's spec.serviceAccountName,
 	// in the InferenceService's namespace.
 	ServiceAccountName string `json:"serviceAccountName"`
 	Audience           string `json:"audience"`
 	ExpirationSeconds  int64  `json:"expirationSeconds"`
-	// Path is the token's file on the host.
+	// Dir is the engine's token directory on the host, which a podman engine
+	// has mounted read-only at containerServiceAccountTokenDir.
+	Dir string `json:"dir"`
+	// Path is the token's file relative to Dir: spec.serviceAccountToken.path.
 	Path string `json:"path"`
+}
+
+// hostTokenPath is the token's file on the host.
+func (p serviceAccountTokenProjection) hostTokenPath() string {
+	return filepath.Join(p.Dir, p.Path)
+}
+
+// containerTokenPath is the token's file as a podman engine sees it.
+func (p serviceAccountTokenProjection) containerTokenPath() string {
+	return path.Join(containerServiceAccountTokenDir, filepath.ToSlash(p.Path))
 }
 
 // projectedServiceAccountToken is the first token of a projection, which the
@@ -107,10 +121,30 @@ type projectedServiceAccountToken struct {
 	Token      string
 }
 
-// serviceAccountTokenPath is the host file of the token of the engine of
+// serviceAccountTokenEngineDir is the token directory of the engine of
 // InferenceService namespace/name under root.
-func serviceAccountTokenPath(root, namespace, name string) string {
-	return filepath.Join(root, namespace, name, serviceAccountTokenFileName)
+func serviceAccountTokenEngineDir(root, namespace, name string) string {
+	return filepath.Join(root, namespace, name)
+}
+
+// validateServiceAccountTokenPath refuses a spec.serviceAccountToken.path the
+// kubelet refuses for a projected volume: empty, absolute, holding a '..'
+// segment, or starting with '..'.
+func validateServiceAccountTokenPath(tokenPath string) error {
+	switch {
+	case tokenPath == "":
+		return errors.New("must not be empty")
+	case path.IsAbs(tokenPath):
+		return fmt.Errorf("%q must be a relative path", tokenPath)
+	case strings.HasPrefix(tokenPath, ".."):
+		return fmt.Errorf("%q must not start with '..'", tokenPath)
+	}
+	for segment := range strings.SplitSeq(tokenPath, "/") {
+		if segment == ".." {
+			return fmt.Errorf("%q must not contain '..'", tokenPath)
+		}
+	}
+	return nil
 }
 
 // requestServiceAccountToken asks the API server for a token of the
@@ -159,14 +193,15 @@ func serviceAccountTokenRenewAt(issued, expires time.Time) time.Time {
 	return issued.Add(min(lifetime*serviceAccountTokenRenewalPercentOfLifetime/100, serviceAccountTokenMaxAge))
 }
 
-// writeServiceAccountTokenFile replaces the token file at path with token,
-// mode 0600 in a 0700 directory, by a rename, so an engine re-reading it
-// sees the old token or the new one and never part of one.
-func writeServiceAccountTokenFile(path, token string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+// writeServiceAccountTokenFile replaces the token file at tokenPath with
+// token, mode 0600, creating missing parent directories 0700, by a rename,
+// so an engine re-reading it sees the old token or the new one and never
+// part of one.
+func writeServiceAccountTokenFile(tokenPath, token string) error {
+	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o700); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, []byte(token), 0o600)
+	return writeFileAtomic(tokenPath, []byte(token), 0o600)
 }
 
 // serviceAccountTokenRenewalState is what the last renewal of a token
@@ -202,7 +237,7 @@ type serviceAccountTokenRenewer struct {
 // the engine stopped.
 func (r *serviceAccountTokenRenewer) renewIfDue(ctx context.Context) (wait time.Duration, engineGone bool) {
 	var expires time.Time
-	raw, readErr := os.ReadFile(r.projection.Path)
+	raw, readErr := os.ReadFile(r.projection.hostTokenPath())
 	if readErr == nil {
 		current, err := parseServiceAccountToken(string(raw))
 		if err == nil {
@@ -289,7 +324,8 @@ func (a *MetalAgent) serviceAccountTokenForStart(ctx context.Context, isvc *infe
 		ServiceAccountName: isvc.Spec.ServiceAccountName,
 		Audience:           spec.Audience,
 		ExpirationSeconds:  defaultServiceAccountTokenExpirationSeconds,
-		Path:               serviceAccountTokenPath(a.serviceAccountTokenDir, isvc.Namespace, isvc.Name),
+		Dir:                serviceAccountTokenEngineDir(a.serviceAccountTokenDir, isvc.Namespace, isvc.Name),
+		Path:               spec.Path,
 	}
 	if spec.ExpirationSeconds != nil {
 		projection.ExpirationSeconds = *spec.ExpirationSeconds
@@ -320,7 +356,7 @@ func (a *MetalAgent) renewServiceAccountToken(ctx context.Context, key string, p
 			if !a.tracksProcess(key, proc) {
 				return errEngineNotTracked
 			}
-			return writeServiceAccountTokenFile(projection.Path, token)
+			return writeServiceAccountTokenFile(projection.hostTokenPath(), token)
 		},
 		report: func(state serviceAccountTokenRenewalState, message string) {
 			a.reportServiceAccountTokenRenewal(ctx, proc, state, message)
@@ -355,7 +391,7 @@ func (a *MetalAgent) removeServiceAccountToken(namespace, name string) {
 	}
 	a.serviceAccountTokenMu.Lock()
 	defer a.serviceAccountTokenMu.Unlock()
-	dir := filepath.Dir(serviceAccountTokenPath(a.serviceAccountTokenDir, namespace, name))
+	dir := serviceAccountTokenEngineDir(a.serviceAccountTokenDir, namespace, name)
 	if err := os.RemoveAll(dir); err != nil {
 		a.logger.Warnw("failed to remove the engine's ServiceAccount token", "dir", dir, "error", err)
 		return

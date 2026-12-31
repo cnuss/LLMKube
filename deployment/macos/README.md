@@ -1086,7 +1086,10 @@ ServiceAccount revokes every token minted for it.
 
 ### ServiceAccount tokens for MetalRuntime engines
 
-A MetalRuntime that sets `spec.serviceAccountToken` gives each engine a token
+A MetalRuntime that sets `spec.serviceAccountToken`, a Kubernetes
+`ServiceAccountTokenProjection` with a required `audience` and a `path`
+relative to the engine's token directory (`{audience: models.example.com,
+path: token}`), gives each engine a token
 of its InferenceService's `spec.serviceAccountName`, which the agent mints with
 TokenRequest (`serviceaccounts/token` `create`) and renews. Neither the shared
 Role nor the per-Mac Role grants that: grant it per ServiceAccount, in the

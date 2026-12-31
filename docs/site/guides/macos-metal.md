@@ -1248,7 +1248,7 @@ these placeholders, whole or inside a longer argument:
 | `{contextSize}` | `spec.contextSize`; a service that sets none is refused. Not in probes. |
 | `{memoryMiB}` | The memory the agent charges the service, in MiB. Not in probes. |
 | `{name}`, `{namespace}` | The InferenceService's name and namespace. |
-| `{serviceAccountTokenPath}` | The file holding the engine's [ServiceAccount token](#serviceaccount-tokens): a host path for a host process, `/run/llmkube/serviceaccount/token` in a podman container. `args`, `spec.extraArgs` and `env` only; refused without `spec.serviceAccountToken`. |
+| `{serviceAccountTokenPath}` | The file holding the engine's [ServiceAccount token](#serviceaccount-tokens), `spec.serviceAccountToken.path` in the engine's token directory: `<token dir>/<path>` on the host for a host process, `/run/llmkube/serviceaccount/<path>` in a podman container. `args`, `spec.extraArgs` and `env` only; refused without `spec.serviceAccountToken`. |
 
 `spec.extraArgs` of the InferenceService takes the placeholders of `args`. The
 agent resolves the model only for a service whose MetalRuntime templates or
@@ -1339,8 +1339,10 @@ An engine that calls a service which accepts only Kubernetes ServiceAccount
 tokens, such as the cluster's models behind an OIDC-validating ingress, gets
 one the way a Pod gets a projected `serviceAccountToken` volume: the agent
 requests it with the TokenRequest API, writes it to a file, and keeps it
-current. The MetalRuntime says what the token is for, and the InferenceService
-says whose it is:
+current. `spec.serviceAccountToken` is a Kubernetes
+`ServiceAccountTokenProjection`, the source of a projected volume's token. The
+MetalRuntime says what the token is for and where its file goes, and the
+InferenceService says whose it is:
 
 ```yaml
 apiVersion: inference.llmkube.dev/v1alpha1
@@ -1351,8 +1353,9 @@ spec:
   env:
     MODELS_TOKEN_FILE: "{serviceAccountTokenPath}"
   serviceAccountToken:
-    audience: models.example.com      # what the recipient checks in aud
-    expirationSeconds: 3600           # the default; at least 600
+    audience: models.example.com      # what the recipient checks in aud; required
+    expirationSeconds: 3600           # 3600 when unset; at least 600
+    path: token                       # the file, relative to the token directory
   memory: {residentBytes: 1536Mi}
 ---
 apiVersion: v1
@@ -1415,16 +1418,19 @@ curl -H "Authorization: Bearer $(cat "$MODELS_TOKEN_FILE")" \
   InferenceServices in the namespace can point one at a ServiceAccount that
   Role lists, so list only ServiceAccounts meant for host engines, with no
   more RBAC than the engine needs.
-- **The token.** Audience `audience`, lifetime `expirationSeconds` (default
-  3600, at least 600, and cut shorter by the API server's
+- **The token.** Audience `audience`, lifetime `expirationSeconds` (3600 when
+  unset, at least 600, at most 2^32, and cut shorter by the API server's
   `--service-account-max-token-expiration`), issued by the cluster's
   ServiceAccount issuer. The recipient verifies its signature against that
   issuer's JWKS and checks `iss` and `aud`. A token is bound to no object:
   TokenRequest binds one to a Pod, a Secret or a Node, and a host engine is
   none of them, so its expiry is what limits a leaked token. Removing the file
-  does not revoke it; deleting the ServiceAccount does. Choose an audience
-  the API server does not accept, and the token cannot call the Kubernetes
-  API.
+  does not revoke it; deleting the ServiceAccount does. `audience` is
+  required, unlike on a projected volume: an empty audience would give a host
+  engine a token valid against the Kubernetes API. Choose an audience the API
+  server does not accept, and the token cannot call the Kubernetes API. The
+  agent, not the CRD, applies the 3600-second default, so a MetalRuntime that
+  sets no `expirationSeconds` shows none. `user` is not supported.
 - **Renewal.** As the kubelet does: once 80% of the token's lifetime has
   passed, or once it is 24 hours old. A failed renewal leaves the current
   token in the file, retries after 10 seconds, doubling up to 5 minutes, and
@@ -1433,14 +1439,19 @@ curl -H "Authorization: Bearer $(cat "$MODELS_TOKEN_FILE")" \
   `ServiceAccountTokenExpired` once it has expired; the engine keeps running.
   The next renewal sets the condition `True`. A restarted agent renews the
   tokens of the engines it adopts, at once if one has expired.
-- **The file.** `<state dir>/serviceaccount-tokens/<namespace>/<name>/token`,
-  mode 0600 in 0700 directories, owned by the agent's user, which every
-  engine and podman container runs as: an engine of one service can read
-  another's token. Each renewal writes a new file and renames it over the old,
-  so a reader sees one whole token. Under `spec.executor: podman` the token's
-  directory is mounted read-only at `/run/llmkube/serviceaccount`, and a
-  renewal shows there at once; `spec.volumes` may not mount there. The agent
-  removes the directory when the engine stops.
+- **The file.** `path` in the engine's token directory,
+  `<state dir>/serviceaccount-tokens/<namespace>/<name>`, as a projected
+  volume's `path` is relative to its mount: a relative path with no `..`
+  segment that does not start with `..`. A nested path such as `auth/token`
+  works; the agent creates its parent directories 0700. The file is mode 0600
+  in 0700 directories, owned by the agent's user, which every engine and
+  podman container runs as: an engine of one service can read another's
+  token. Each renewal writes a new file and renames it over the old, so a
+  reader sees one whole token. Under `spec.executor: podman` the token
+  directory is mounted read-only at `/run/llmkube/serviceaccount`, the token
+  is at `/run/llmkube/serviceaccount/<path>`, and a renewal shows there at
+  once; `spec.volumes` may not mount there. The agent removes the token
+  directory when the engine stops.
 - **Shapes.** A binary or image engine, native or podman. A daemon gets no
   token: it serves every model loaded into it.
 

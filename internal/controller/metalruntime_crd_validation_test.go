@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -298,25 +299,36 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		})
 	}
 
-	It("admits a serviceAccountToken and defaults its expirationSeconds to the kubelet's 3600", func() {
+	It("admits a serviceAccountToken and leaves an unset expirationSeconds to the agent", func() {
 		spec := binarySpec()
-		spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "code.nuss.io"}
+		spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "code.nuss.io", Path: "token"}
 		mr := newMetalRuntime("with-token", spec)
 		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
-		Expect(mr.Spec.ServiceAccountToken.ExpirationSeconds).NotTo(BeNil())
-		Expect(*mr.Spec.ServiceAccountToken.ExpirationSeconds).To(Equal(int64(3600)))
+		Expect(mr.Spec.ServiceAccountToken.ExpirationSeconds).To(BeNil())
 		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
 	})
 
-	It("admits a serviceAccountToken of the 600-second minimum", func() {
-		spec := binarySpec()
-		minimum := int64(600)
-		spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "code.nuss.io",
-			ExpirationSeconds: &minimum}
-		mr := newMetalRuntime("token-minimum", spec)
-		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
-		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
-	})
+	for _, tc := range []struct {
+		name       string
+		tokenPath  string
+		expiration int64
+	}{
+		{"token-minimum", "token", 600},
+		{"token-maximum", "token", 1 << 32},
+		{"token-nested", "auth/token", 3600},
+		{"token-dots-in-name", "a..b/token", 3600},
+	} {
+		It(fmt.Sprintf("admits a serviceAccountToken at path %q lasting %d seconds", tc.tokenPath, tc.expiration),
+			func() {
+				spec := binarySpec()
+				expiration := tc.expiration
+				spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "code.nuss.io",
+					ExpirationSeconds: &expiration, Path: tc.tokenPath}
+				mr := newMetalRuntime(tc.name, spec)
+				Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+			})
+	}
 
 	for _, tc := range []struct {
 		desc   string
@@ -326,19 +338,50 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 	}{
 		{"a serviceAccountToken under 600 seconds", "token-short", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			short := int64(599)
-			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a",
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token",
 				ExpirationSeconds: &short}
-		}, "spec.serviceAccountToken.expirationSeconds"},
+		}, "expirationSeconds must be at least 600"},
+		{"a serviceAccountToken over 2^32 seconds", "token-long", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			long := int64(1<<32 + 1)
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token",
+				ExpirationSeconds: &long}
+		}, "expirationSeconds must be at least 600"},
 		{"a serviceAccountToken with no audience", "token-no-audience", func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{}
-		}, "spec.serviceAccountToken.audience"},
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Path: "token"}
+		}, "audience is required"},
+		{"a serviceAccountToken with no path", "token-no-path", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a"}
+		}, "path must be a relative path"},
+		{"a serviceAccountToken at an absolute path", "token-absolute", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "/etc/token"}
+		}, "path must be a relative path"},
+		{"a serviceAccountToken path out of its directory", "token-backstep",
+			func(s *inferencev1alpha1.MetalRuntimeSpec) {
+				s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "../token"}
+			}, "path must be a relative path"},
+		{"a serviceAccountToken path with an inner '..'", "token-inner-backstep",
+			func(s *inferencev1alpha1.MetalRuntimeSpec) {
+				s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "a/../../token"}
+			}, "path must be a relative path"},
+		{"a serviceAccountToken path ending in '..'", "token-trailing-backstep",
+			func(s *inferencev1alpha1.MetalRuntimeSpec) {
+				s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "a/.."}
+			}, "path must be a relative path"},
+		{"a serviceAccountToken path starting with '..'", "token-reserved",
+			func(s *inferencev1alpha1.MetalRuntimeSpec) {
+				s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "..data"}
+			}, "path must be a relative path"},
+		{"a serviceAccountToken with a user", "token-user", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			user := int64(1000)
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token", User: &user}
+		}, "user is not supported"},
 		{"a volume at the token's directory", "token-volume", func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token"}
 			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
 				{HostPath: "/srv/engine", ContainerPath: "/run/llmkube/serviceaccount"}}
 		}, "where the agent mounts the serviceAccountToken"},
 		{"a volume under the token's directory", "token-volume-under", func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token"}
 			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
 				{HostPath: "/srv/engine", ContainerPath: "/run/llmkube/serviceaccount/token"}}
 		}, "where the agent mounts the serviceAccountToken"},
@@ -359,7 +402,7 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		want   string
 	}{
 		{"a daemon with a serviceAccountToken", "daemon-token", func(s *inferencev1alpha1.MetalRuntimeSpec) {
-			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
+			s.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a", Path: "token"}
 		}, "the agent starts no daemon"},
 		{"a daemon without postStart", "daemon-no-poststart", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Lifecycle.PostStart = nil

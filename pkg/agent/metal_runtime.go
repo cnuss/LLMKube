@@ -384,10 +384,21 @@ func validateMetalRuntimeServiceAccountToken(spec inferencev1alpha1.MetalRuntime
 		return errors.New("spec.serviceAccountToken is a token for each engine the agent starts; " +
 			"the agent starts no daemon")
 	case token.Audience == "":
+		// An empty audience would give a host engine a token valid against
+		// the Kubernetes API.
 		return errors.New("spec.serviceAccountToken.audience is empty")
 	case token.ExpirationSeconds != nil && *token.ExpirationSeconds < minimumServiceAccountTokenExpirationSeconds:
 		return fmt.Errorf("spec.serviceAccountToken.expirationSeconds %d is under the minimum of %d",
 			*token.ExpirationSeconds, minimumServiceAccountTokenExpirationSeconds)
+	case token.ExpirationSeconds != nil && *token.ExpirationSeconds > maximumServiceAccountTokenExpirationSeconds:
+		return fmt.Errorf("spec.serviceAccountToken.expirationSeconds %d is over the maximum of %d",
+			*token.ExpirationSeconds, maximumServiceAccountTokenExpirationSeconds)
+	case token.User != nil:
+		return errors.New("spec.serviceAccountToken.user is not supported: the token file is owned by the user " +
+			"the agent runs as")
+	}
+	if err := validateServiceAccountTokenPath(token.Path); err != nil {
+		return fmt.Errorf("spec.serviceAccountToken.path: %w", err)
 	}
 	for i, v := range spec.Volumes {
 		if v.ContainerPath == containerServiceAccountTokenDir ||
