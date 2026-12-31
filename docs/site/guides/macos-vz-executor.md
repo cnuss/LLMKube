@@ -208,13 +208,21 @@ pages. The VM's log shows the negotiated features at boot
 
 - The guest keeps a margin available: 512 MiB or an eighth of the VM's
   memory, whichever is larger.
-- Memory goes back to the host a 256 MiB step at a time, only while the
-  guest has the margin plus a step available, at most every 20 seconds and
-  never in the first 20, after the guest compacts its memory. Each step
-  waits until a report shows the balloon took in the last one.
-- Memory comes back to the guest at once: all of it when MemAvailable falls
-  under half the margin. The guest's kernel also deflates the balloon on
-  its own before its OOM killer acts.
+- Memory goes back to the host only from an idle engine: one that used at
+  most 2% of a CPU over the last 30 seconds (each report carries the
+  engine's CPU time; llama-server burns CPU on every token it serves). Pages
+  an engine touches while it serves stay touched, so taking memory under
+  load would reclaim nothing and leave the guest short.
+- It goes a 256 MiB step at a time, only while the guest has the margin, a
+  step and 64 MiB more available, at most every 20 seconds and never in the
+  first 20, after the guest compacts its memory. Each step waits until a
+  report shows the balloon took in the last one.
+- Memory comes back to the guest at once, all of it, when MemAvailable falls
+  under the margin or the guest's use rises by 256 MiB or more between two
+  reports. The guest's kernel also deflates the balloon on its own before
+  its OOM killer acts.
+- After a give-back the balloon takes nothing for 5 minutes, twice as long
+  for each give-back within an hour of the last, up to an hour.
 - The target stays between VZ's `minimumAllowedMemorySize` and the VM's
   memory. The VM's log names every target it sets, and
   `llmkube_metal_agent_vm_guest_balloon_bytes` what the balloon holds.

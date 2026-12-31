@@ -133,11 +133,41 @@ type GuestMemory struct {
 	// nr_balloon_pages): MemAvailable excludes it, and MemTotal still
 	// counts it when the device negotiated deflate-on-OOM.
 	BalloonBytes uint64 `json:"balloonBytes"`
+	// EngineCPUNanoseconds is the engine process's user and system CPU
+	// time so far, from /proc/<pid>/stat.
+	EngineCPUNanoseconds uint64 `json:"engineCPUNanoseconds"`
+}
+
+// clockTicksPerSecond is Linux's USER_HZ, the unit of /proc/<pid>/stat's
+// CPU times.
+const clockTicksPerSecond = 100
+
+// engineCPUNanoseconds is utime plus stime from a /proc/<pid>/stat line, or
+// 0 when it does not parse.
+func engineCPUNanoseconds(stat string) uint64 {
+	// The command name is in parentheses and may hold spaces; the fields
+	// after it start with the state.
+	closing := strings.LastIndex(stat, ")")
+	if closing < 0 {
+		return 0
+	}
+	fields := strings.Fields(stat[closing+1:])
+	const utimeField, stimeField = 11, 12
+	if len(fields) <= stimeField {
+		return 0
+	}
+	utime, err1 := strconv.ParseUint(fields[utimeField], 10, 64)
+	stime, err2 := strconv.ParseUint(fields[stimeField], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0
+	}
+	return (utime + stime) * (uint64(time.Second) / clockTicksPerSecond)
 }
 
 // ParseGuestMemory reads a GuestMemory from /proc/meminfo, /proc/vmstat,
-// the engine's /proc/<pid>/status and the guest's page size.
-func ParseGuestMemory(meminfo, vmstat, engineStatus string, pageBytes uint64) (GuestMemory, error) {
+// the engine's /proc/<pid>/status and /proc/<pid>/stat, and the guest's
+// page size.
+func ParseGuestMemory(meminfo, vmstat, engineStatus, engineStat string, pageBytes uint64) (GuestMemory, error) {
 	fields := map[string]uint64{}
 	for _, text := range []string{meminfo, engineStatus} {
 		for _, line := range strings.Split(text, "\n") {
@@ -171,6 +201,7 @@ func ParseGuestMemory(meminfo, vmstat, engineStatus string, pageBytes uint64) (G
 	return GuestMemory{
 		TotalBytes: fields["MemTotal"], AvailableBytes: fields["MemAvailable"], ShmemBytes: fields["Shmem"],
 		EngineRSSBytes: fields["VmRSS"], BalloonBytes: balloonPages * pageBytes,
+		EngineCPUNanoseconds: engineCPUNanoseconds(engineStat),
 	}, nil
 }
 
@@ -182,8 +213,8 @@ func ControlExitLine(status int) string {
 
 // ControlMemoryLine is the line the init writes to report memory.
 func ControlMemoryLine(memory GuestMemory) string {
-	return fmt.Sprintf("%s%d %d %d %d %d\n", controlMemoryPrefix, memory.TotalBytes, memory.AvailableBytes,
-		memory.ShmemBytes, memory.EngineRSSBytes, memory.BalloonBytes)
+	return fmt.Sprintf("%s%d %d %d %d %d %d\n", controlMemoryPrefix, memory.TotalBytes, memory.AvailableBytes,
+		memory.ShmemBytes, memory.EngineRSSBytes, memory.BalloonBytes, memory.EngineCPUNanoseconds)
 }
 
 // ReadControl reads the init's lines from r, handing each memory report to
@@ -195,8 +226,9 @@ func ReadControl(r io.Reader, onMemory func(GuestMemory)) (int, error) {
 		line := scanner.Text()
 		if values, ok := strings.CutPrefix(line, controlMemoryPrefix); ok {
 			var memory GuestMemory
-			if _, err := fmt.Sscanf(values, "%d %d %d %d %d", &memory.TotalBytes, &memory.AvailableBytes,
-				&memory.ShmemBytes, &memory.EngineRSSBytes, &memory.BalloonBytes); err == nil && onMemory != nil {
+			if _, err := fmt.Sscanf(values, "%d %d %d %d %d %d", &memory.TotalBytes, &memory.AvailableBytes,
+				&memory.ShmemBytes, &memory.EngineRSSBytes, &memory.BalloonBytes,
+				&memory.EngineCPUNanoseconds); err == nil && onMemory != nil {
 				onMemory(memory)
 			}
 			continue
