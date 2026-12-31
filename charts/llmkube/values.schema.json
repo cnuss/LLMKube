@@ -744,6 +744,40 @@
             }
           }
         },
+        "serviceAccountTokens": {
+          "type": "array",
+          "description": "ServiceAccounts a metal-agent may mint tokens for, for MetalRuntime engines with spec.serviceAccountToken: one Role and RoleBinding per entry granting create on serviceaccounts/token with resourceNames serviceAccountNames.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "namespace": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+              },
+              "serviceAccountNames": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253,
+                  "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                }
+              },
+              "agentServiceAccountName": {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$|^$"
+              },
+              "agentServiceAccountNamespace": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$|^$"
+              }
+            }
+          }
+        },
         "writePolicy": {
           "type": "object",
           "additionalProperties": false,
