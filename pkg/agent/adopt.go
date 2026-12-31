@@ -22,9 +22,12 @@ const (
 // startAdoption adopts the engines a previous agent process left running and
 // seeds the watcher with their keys, so its first poll stops an adopted engine
 // whose service this agent no longer watches, and removes guest kernels an
-// earlier agent version extracted and engine images no adopted engine runs. Start calls it before the watcher runs.
+// earlier agent version extracted, engine images no adopted engine runs and
+// the agent's containers no adopted engine runs in. Start calls it before the
+// watcher runs.
 func (a *MetalAgent) startAdoption(ctx context.Context) map[string]bool {
 	adopted := a.adoptEngines(ctx)
+	a.removeStrayContainers(ctx)
 	a.removeStaleVMKernels()
 	a.removeUnusedEngineImages()
 	if a.watcher != nil {
@@ -99,6 +102,9 @@ func (a *MetalAgent) adoptOne(ctx context.Context, rec engineRecord, hailoProbes
 	case rec.Runtime == runtimeOMLX:
 		// The oMLX daemon is not adopted; its services reload.
 		return adoptionDiscarded, false
+	case rec.MetalRuntime != nil && rec.MetalRuntime.Container != nil:
+		// A podman container has no process of the agent's to prove.
+		return a.adoptContainer(ctx, rec, hailoProbes)
 	case rec.PID <= 0 && rec.MetalRuntime != nil && rec.MetalRuntime.Daemon &&
 		a.metalRuntimeGoneAtAdoption(ctx, rec):
 		// Its MetalRuntime was deleted: nothing defines the daemon any more.

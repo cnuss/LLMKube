@@ -24,7 +24,10 @@ type stopEnginesOptions struct {
 	// AllowedBinaryRoots is the agent's --allowed-binary-roots, for the
 	// lifecycle.preStop of a MetalRuntime engine.
 	AllowedBinaryRoots string
-	LogLevel           string
+	// PodmanBin is the agent's --podman-bin, which stops spec.executor podman
+	// engines.
+	PodmanBin string
+	LogLevel  string
 }
 
 // stopEnginesUsage is the subcommand's usage on goos, with the command that
@@ -58,6 +61,8 @@ func parseStopEnginesArgs(args []string) (stopEnginesOptions, error) {
 	fs.IntVar(&opts.OllamaPort, "ollama-port", agent.DefaultOllamaPort, "Port of the Ollama daemon")
 	fs.StringVar(&opts.AllowedBinaryRoots, "allowed-binary-roots", "",
 		"The agent's --allowed-binary-roots, which the lifecycle.preStop of a MetalRuntime engine runs under")
+	fs.StringVar(&opts.PodmanBin, "podman-bin", "",
+		"The agent's --podman-bin, which stops spec.executor podman engines. Default: podman on $PATH")
 	fs.StringVar(&opts.LogLevel, "log-level", "info", "Log level (debug, info, warn, error)")
 	if kc := flag.Lookup("kubeconfig"); kc != nil {
 		fs.Var(kc.Value, "kubeconfig", kc.Usage)
@@ -105,6 +110,7 @@ func runStopEnginesCommand(args []string) int {
 		K8sClient:          k8sClient,
 		OllamaPort:         opts.OllamaPort,
 		AllowedBinaryRoots: allowedBinaryRoots,
+		PodmanBin:          opts.PodmanBin,
 		Logger:             logger,
 	})
 	if err != nil {

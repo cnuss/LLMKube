@@ -144,6 +144,12 @@ type MetalAgentConfig struct {
 	// engine container in a VM (--enable-experimental-vz). Off, such a service
 	// is refused.
 	EnableExperimentalVZ bool
+	// PodmanBin is the podman that runs spec.executor podman engines
+	// (--podman-bin); empty finds podman on the agent's $PATH.
+	PodmanBin string
+	// AllowedVolumeRoots is --allowed-volume-roots, resolved: the
+	// directories a MetalRuntime's spec.volumes hostPath must resolve into.
+	AllowedVolumeRoots policy.Roots
 	// LlamaServerPort is a fixed port for the llama-server runtime. Only used
 	// when Runtime is "llama-server"; zero allocates an ephemeral port per
 	// process (the historical behavior).
@@ -403,6 +409,19 @@ type MetalAgent struct {
 	// nil when the vz executor is unavailable, and vmUnavailable then says why.
 	vmExecutor    ProcessExecutor
 	vmUnavailable string
+	// containers runs and inspects spec.executor podman engines; nil when
+	// podman is not available, and containersUnavailable then says why.
+	containers            containerRuntime
+	containersUnavailable string
+	// containerMemoryLimited is whether podman can set a cgroup memory limit
+	// for the agent's user: the memory controller is delegated to it.
+	containerMemoryLimited bool
+	// containerStateDir is the state directory every container this agent
+	// runs is labeled with.
+	containerStateDir string
+	// containerCgroupRoot is the cgroup v2 mount containers' memory is read
+	// under; empty means defaultCgroupRoot.
+	containerCgroupRoot string
 	// guestKernel returns the VM guest kernel this agent carries
 	// (vm.GuestKernel); a seam so tests carry a fake one.
 	guestKernel func() (*vm.EmbeddedFile, error)
@@ -999,6 +1018,7 @@ func (a *MetalAgent) buildExecutors() {
 		tensorFoldExec.SetEngineEnvPassthrough(a.config.EngineEnvPassthrough)
 		a.executors[runtimeTensorFold] = tensorFoldExec
 	}
+	a.buildContainerRuntime()
 	a.buildMetalRuntimeExecutor()
 	a.buildVMExecutor()
 }
@@ -1021,6 +1041,10 @@ func (a *MetalAgent) buildMetalRuntimeExecutor() {
 	metalRuntimeExec.SetEngineEnvPassthrough(a.config.EngineEnvPassthrough)
 	a.engineImages = a.newEngineImageStore()
 	metalRuntimeExec.engineImages = a.engineImages
+	metalRuntimeExec.containers = a.containers
+	metalRuntimeExec.containerStateDir = a.containerStateDir
+	metalRuntimeExec.volumeRoots = a.config.AllowedVolumeRoots
+	metalRuntimeExec.home = a.home
 	a.metalRuntimeExecutor = metalRuntimeExec
 }
 
@@ -1129,6 +1153,7 @@ func (a *MetalAgent) Start(ctx context.Context) error {
 
 	// Act on the exit of an adopted engine at once, as for a child (#2405).
 	a.watchAdoptedExits(ctx)
+	a.watchAdoptedContainers(ctx)
 	a.probeAdoptedMetalRuntimes(ctx)
 
 	// Report the model store's used and free bytes (#2409).
@@ -1177,6 +1202,7 @@ func (a *MetalAgent) Start(ctx context.Context) error {
 			a.logger.With("subsystem", "watchdog"),
 		)
 		watchdog.wantNormal = a.hasEvictedWaiting
+		watchdog.containerFootprint = a.containerFootprint
 		if a.config.EngineMemoryLimit != nil {
 			watchdog.onEngineFootprints = func(footprints map[string]uint64) {
 				a.enforceEngineMemoryLimits(ctx, footprints)
@@ -1879,6 +1905,10 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	cfg.EngineImage = metalRuntimeEngineImage(isvc, metalRuntime)
 	cfg.ServedModelName = metalRuntimeServedModelName(metalRuntime, model, cfg.ServedModelName)
 	cfg.VMEngine = vmEngine
+	cfg.Executor = serviceExecutor(isvc)
+	cfg.SpecHash = desiredHash
+	cfg.ModelWeightsDigest = modelWeightsDigest(model)
+	cfg.ContainerMemoryLimitBytes = a.containerMemoryLimitBytes(isvc, admittedEstimate.TotalBytes)
 	ns, name := isvc.Namespace, isvc.Name
 	cfg.OnSpawned = a.recordOnSpawn(ns, name, runtime)
 	// A start that fails after the provisional record was written leaves no
@@ -1993,6 +2023,11 @@ func (a *MetalAgent) runtimeExecutor(
 			return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
 		}
 		return a.vmExecutor, nil, nil, nil
+	}
+	if isPodmanExecutor(isvc) {
+		if refusal := a.podmanExecutorRefusal(runtime); refusal != "" {
+			return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
+		}
 	}
 	if inferencev1alpha1.IsMetalRuntimeName(runtime) {
 		rt, probes, err := a.metalRuntimeForStart(ctx, isvc, key, running)
@@ -2744,12 +2779,16 @@ func (a *MetalAgent) processMemInfoSnapshot() []processMemInfo {
 
 	infos := make([]processMemInfo, 0, len(a.processes))
 	for key, p := range a.processes {
-		infos = append(infos, processMemInfo{
+		info := processMemInfo{
 			Key:  key,
 			Name: p.Name,
 			PID:  p.PID,
 			VM:   p.Executor == inferencev1alpha1.ExecutorVZ,
-		})
+		}
+		if p.MetalRuntime != nil && p.MetalRuntime.Container != nil {
+			info.Container = p.MetalRuntime.Container.Name
+		}
+		infos = append(infos, info)
 	}
 	return infos
 }
@@ -2770,6 +2809,13 @@ func (a *MetalAgent) HealthCheck() map[string]bool {
 // agent does not start, so its memory is not charged to the agent's cgroup.
 func runsOutsideAgentCgroup(runtime string) bool {
 	return runtime == runtimeOllama
+}
+
+// chargedOutsideAgentCgroup reports whether an engine of runtime under
+// executor uses memory outside the agent's cgroup: a daemon the agent does not
+// start, or a podman container, which podman places in a cgroup of its own.
+func chargedOutsideAgentCgroup(runtime, executor string) bool {
+	return runsOutsideAgentCgroup(runtime) || executor == inferencev1alpha1.ExecutorPodman
 }
 
 // memoryReservation is an admitted start's estimate and whether its engine
@@ -2981,7 +3027,7 @@ func (a *MetalAgent) committedMemoryLocked() (uint64, []string) {
 func (a *MetalAgent) committedMemoryWithoutLocked(excluded func(string) bool, inCgroupOnly bool) (uint64, []string) {
 	perKey := make(map[string]uint64, len(a.processes)+len(a.reservedMemory))
 	for k, p := range a.processes {
-		if inCgroupOnly && runsOutsideAgentCgroup(p.Runtime) {
+		if inCgroupOnly && chargedOutsideAgentCgroup(p.Runtime, p.Executor) {
 			continue
 		}
 		perKey[k] += p.AdmittedBytes
@@ -3551,6 +3597,16 @@ type vmSpecHashFields struct {
 	HubOffline          *bool                                            `json:",omitempty"`
 }
 
+// containerSpecHash is the spec.executor a podman engine's hash carries, so
+// moving a service onto or off podman restarts it; "" for every other
+// executor, whose hash keeps the encoding every adopted record holds.
+func containerSpecHash(isvc *inferencev1alpha1.InferenceService) string {
+	if !isPodmanExecutor(isvc) {
+		return ""
+	}
+	return inferencev1alpha1.ExecutorPodman
+}
+
 func vmSpecHash(isvc *inferencev1alpha1.InferenceService) *vmSpecHashFields {
 	if !isVZExecutor(isvc) {
 		return nil
@@ -3617,6 +3673,7 @@ func specHashWithReplicas(isvc *inferencev1alpha1.InferenceService, replicas *in
 		PagedSSDCacheMaxSize   *string
 		RopeScaling            *inferencev1alpha1.RopeScalingSpec `json:",omitempty"`
 		VM                     *vmSpecHashFields                  `json:",omitempty"`
+		ContainerExecutor      string                             `json:",omitempty"`
 	}{
 		ModelRef:               isvc.Spec.ModelRef,
 		ContextSize:            isvc.Spec.ContextSize,
@@ -3649,6 +3706,7 @@ func specHashWithReplicas(isvc *inferencev1alpha1.InferenceService, replicas *in
 		PagedSSDCacheMaxSize:   isvc.Spec.PagedSSDCacheMaxSize,
 		RopeScaling:            isvc.Spec.RopeScaling,
 		VM:                     vmSpecHash(isvc),
+		ContainerExecutor:      containerSpecHash(isvc),
 	}
 	b, err := json.Marshal(relevant)
 	if err != nil {

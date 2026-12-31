@@ -1,0 +1,180 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
+)
+
+// containerAdoptAgent is an agent with records in a temp dir, fakeContainers
+// as its podman and MetalRuntime "laya" listed.
+func containerAdoptAgent(t *testing.T) (*MetalAgent, *fakeContainers) {
+	t.Helper()
+	mr := imageMetalRuntime("laya", "--port", "{port}")
+	a := NewMetalAgent(MetalAgentConfig{
+		K8sClient:      fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(mr).Build(),
+		Namespace:      "default",
+		MemoryProvider: &mockMemoryProvider{totalBytes: 128 << 30},
+	})
+	inspect := adoptInspector{}
+	a.engineRecords = newEngineRecordStore(filepath.Join(t.TempDir(), "engines"), "v-test", inspect, nil)
+	a.inspect = inspect
+	containers := newFakeContainers()
+	a.containers = containers
+	a.containerStateDir = "/state"
+	return a, containers
+}
+
+// containerLabelsFor are the labels startContainer gives svc's container.
+func containerLabelsFor(name, specHash string) map[string]string {
+	return map[string]string{
+		inferencev1alpha1.LabelManagedBy: inferencev1alpha1.ManagedByMetalAgent,
+		containerLabelNamespace:          "default", containerLabelName: name,
+		containerLabelSpecHash: specHash, containerLabelImageDigest: "sha256:image",
+		containerLabelStateDir: "/state",
+	}
+}
+
+// writeContainerRecord records name's engine in container id on port, as
+// running with specHash when it is set and as provisional otherwise.
+func writeContainerRecord(t *testing.T, a *MetalAgent, name, id string, port int, specHash string) {
+	t.Helper()
+	engine := &metalRuntimeEngine{Name: "laya", GracePeriodSeconds: 1,
+		Probes:    metalRuntimeProbes{Readiness: httpGetProbe("/ready")},
+		Container: &engineContainer{Name: engineContainerName("default", name), ID: id}}
+	if err := a.engineRecords.WriteProvisional("default", name, "laya", SpawnedProcess{
+		Port: port, BindHost: engineBindHost, MetalRuntime: engine, Executor: inferencev1alpha1.ExecutorPodman,
+		LogPath: filepath.Join(t.TempDir(), name+".log"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if specHash == "" {
+		return
+	}
+	if err := a.engineRecords.WriteRunning(&ManagedProcess{Namespace: "default", Name: name, Port: port,
+		Runtime: "laya", MetalRuntime: engine, SpecHash: specHash, EngineImageDigest: "sha256:image",
+		Executor: inferencev1alpha1.ExecutorPodman}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStartAdoption_Containers(t *testing.T) {
+	a, containers := containerAdoptAgent(t)
+	port := readyPathPort(t)
+	ctx := context.Background()
+
+	// Running, labeled as its record says: adopted.
+	writeContainerRecord(t, a, "running", "c-running", port, "hash")
+	containers.add(containerState{ID: "c-running", Name: "llmkube-default-running", Running: true,
+		Labels: containerLabelsFor("running", "hash")})
+	// Started before the last agent stopped, never recorded running: adopted
+	// with the labels' spec hash.
+	writeContainerRecord(t, a, "provisional", "c-provisional", port, "")
+	containers.add(containerState{ID: "c-provisional", Name: "llmkube-default-provisional", Running: true,
+		Labels: containerLabelsFor("provisional", "label-hash")})
+	// Gone after a reboot: nothing to adopt.
+	writeContainerRecord(t, a, "gone", "c-gone", port, "hash")
+	// Stopped by a reboot: removed for a fresh start.
+	writeContainerRecord(t, a, "exited", "c-exited", port, "hash")
+	containers.add(containerState{ID: "c-exited", Name: "llmkube-default-exited",
+		Labels: containerLabelsFor("exited", "hash")})
+	// Labeled with another spec than its record: stopped.
+	writeContainerRecord(t, a, "relabeled", "c-relabeled", port, "hash")
+	containers.add(containerState{ID: "c-relabeled", Name: "llmkube-default-relabeled", Running: true,
+		Labels: containerLabelsFor("relabeled", "other-hash")})
+	// No record names it: a stray of this agent's, removed; another agent's
+	// is left alone.
+	containers.add(containerState{ID: "c-stray", Name: "llmkube-default-stray", Running: true,
+		Labels: containerLabelsFor("stray", "hash")})
+	other := containerLabelsFor("other", "hash")
+	other[containerLabelStateDir] = "/another/agent"
+	containers.add(containerState{ID: "c-other", Name: "llmkube-default-other", Running: true, Labels: other})
+
+	adopted := a.startAdoption(ctx)
+	if !adopted["default/running"] || !adopted["default/provisional"] || len(adopted) != 2 {
+		t.Fatalf("adopted = %v, want running and provisional", adopted)
+	}
+	proc := a.processes["default/running"]
+	if !proc.Adopted || proc.Executor != inferencev1alpha1.ExecutorPodman || proc.MetalRuntime.Container == nil ||
+		proc.MetalRuntime.Container.ID != "c-running" || !proc.Healthy {
+		t.Errorf("adopted process = %+v, want the running container's engine", proc)
+	}
+	if got := a.processes["default/provisional"].SpecHash; got != "label-hash" {
+		t.Errorf("provisional engine spec hash = %q, want the container's label", got)
+	}
+	for _, name := range []string{"gone", "exited", "relabeled"} {
+		if recordExists(t, a, name) {
+			t.Errorf("record of %s kept", name)
+		}
+	}
+	for _, name := range []string{"exited", "relabeled", "stray"} {
+		if _, err := containers.Inspect(ctx, "llmkube-default-"+name); !errors.Is(err, errContainerNotFound) {
+			t.Errorf("container of %s not removed: %v", name, err)
+		}
+	}
+	for _, name := range []string{"running", "provisional", "other"} {
+		if _, err := containers.Inspect(ctx, "llmkube-default-"+name); err != nil {
+			t.Errorf("container of %s removed: %v", name, err)
+		}
+	}
+}
+
+// TestWatchAdoptedContainers_HandlesTheExit: an adopted container's output
+// is appended to its log and its exit is handled at once.
+func TestWatchAdoptedContainers_HandlesTheExit(t *testing.T) {
+	a, containers := containerAdoptAgent(t)
+	port := readyPathPort(t)
+	writeContainerRecord(t, a, "svc", "c1", port, "hash")
+	containers.add(containerState{ID: "c1", Name: "llmkube-default-svc", Running: true,
+		Labels: containerLabelsFor("svc", "hash")})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.startAdoption(ctx)
+	proc := a.processes["default/svc"]
+	if err := os.WriteFile(proc.logPath, []byte("before the agent restart\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.watchAdoptedContainers(ctx)
+	if proc.exit == nil {
+		t.Fatal("no exit watch on the adopted container")
+	}
+	if log, _ := os.ReadFile(proc.logPath); !strings.Contains(string(log), "before the agent restart\noutput of") {
+		t.Errorf("log = %q, want the container's output appended", log)
+	}
+	containers.exitContainer("llmkube-default-svc")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		a.mu.RLock()
+		healthy := proc.Healthy
+		a.mu.RUnlock()
+		if !healthy {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the adopted container's exit was not handled")
+}

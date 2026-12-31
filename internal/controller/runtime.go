@@ -245,13 +245,14 @@ func validateRuntimePlacement(isvc *inferencev1alpha1.InferenceService, model *i
 const inClusterRuntimeList = "llamacpp, llamacpp-router, vllm, sglang, tgi, personaplex, generic, tensorfold, " +
 	"radiance, dluth"
 
-// validateExecutorPlacement rejects spec.executor vz on a Model the
-// metal-agent will not pick up: only the agent runs an engine in a VM, so off
-// Metal the reconciler would build a Pod and ignore the field. Like
-// validateRuntimePlacement it runs in the validating webhook and again at
-// reconcile, and a nil Model passes.
+// validateExecutorPlacement rejects spec.executor vz or podman on a Model the
+// metal-agent will not pick up: only the agent runs an engine in a VM or a
+// podman container, so off Metal the reconciler would build a Pod and ignore
+// the field. Like validateRuntimePlacement it runs in the validating webhook
+// and again at reconcile, and a nil Model passes.
 func validateExecutorPlacement(isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model) error {
-	if isvc.Spec.Executor != inferencev1alpha1.ExecutorVZ || model == nil || isMetalModel(model) {
+	executor := isvc.Spec.Executor
+	if executor == "" || executor == inferencev1alpha1.ExecutorNative || model == nil || isMetalModel(model) {
 		return nil
 	}
 	accel := "accelerator unset"

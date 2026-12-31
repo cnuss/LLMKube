@@ -33,6 +33,7 @@ Tracking issue: [#2481](https://github.com/defilantech/LLMKube/issues/2481).
 | `llmkube metal join` | End to end on the arm64 host of the [Hailo-10H tests](/docs/guides/linux-host-agent/hailo#what-has-been-tested): joined as a systemd user unit with lingering on, came back by itself after a power cut (`Reachable=True` 30-40 s after boot), and `metal leave` removed the unit, kubeconfig and token. Go tests cover join and leave with a fake `systemctl`, and CI installs, starts and removes the unit against a real `systemctl --user`. See [Join the host](#join-the-host) |
 | `MetalNode` hardware | Reported: the chip (the device-tree model, or the CPU name from `/proc/cpuinfo`) and the memory, capped by the agent's cgroup v2 limit. GPU cores and the Metal version stay empty |
 | `llmkube deploy` for a Linux host | Untested. Write the Model and InferenceService by hand |
+| `spec.executor: podman` | Go tests with a fake podman and a scripted podman CLI; a Linux-only test runs a busybox engine with the host's rootless podman when podman is installed (skipped otherwise). Not yet run end to end on hardware. See [Container engines (podman)](#container-engines-podman) |
 
 ## Get the agent
 
@@ -366,7 +367,9 @@ tensorfold` on a Model whose accelerator is not `metal` runs as a pod (see
   llama.cpp with `RuntimeNotAvailable`.
 - **MetalRuntimes** (`spec.runtime` naming a MetalRuntime): any engine a
   MetalRuntime describes, a binary, a daemon or the entrypoint of the
-  service's `spec.image` for `linux/<arch>`, as on a Mac (see
+  service's `spec.image` for `linux/<arch>`, as a host process or, with
+  `spec.executor: podman`, as a container (see
+  [Container engines (podman)](#container-engines-podman)), as on a Mac (see
   [Run another engine](/docs/guides/macos-metal#run-another-engine-metalruntime)
   and [Image engines](/docs/guides/macos-metal#image-engines)).
   The `metalruntime` e2e suite runs both shapes on Linux.
@@ -403,6 +406,146 @@ A path is absolute and canonical, with no query; there are no wildcards.
 Clients reach it through the InferenceService's Service, or a ModelRouter,
 on the same path. The Hailo-10H page has a full example,
 [laya-hailo10h](/docs/guides/linux-host-agent/hailo#serve-laya-hailo10h-with-a-metalruntime).
+
+## Container engines (podman)
+
+`spec.executor: podman` runs a MetalRuntime service's `spec.image` as a
+rootless [podman](https://podman.io) container, as the agent's own user,
+instead of unpacking the image and running its entrypoint as a host process.
+The engine keeps the image's own libraries, and the MetalRuntime says which
+host devices and directories it gets, so a host library its device needs is
+the only thing taken from the host.
+
+Install podman (Debian 13 ships 5.4) and check that it runs rootless for the
+agent's user with `podman info`. The agent finds `podman` on its `$PATH`, or
+at `--podman-bin`. It refuses `spec.executor: podman` with
+`ExecutorNotAvailable` on a host that is not Linux, without podman, for a
+built-in `spec.runtime` and for a daemon MetalRuntime. Then, in the agent's
+namespace:
+
+```yaml
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: MetalRuntime
+metadata: {name: my-engine, namespace: pi5}
+spec:
+  args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}"]
+  devices: [vendor.example/accelerator=0]
+  volumes:
+    - {hostPath: /home/pi/.local/share/my-engine, containerPath: /var/lib/my-engine}
+  memory: {residentBytes: 2Gi}
+  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 60}
+  readinessProbe: {httpGet: {path: /health}}
+---
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: InferenceService
+metadata: {name: my-engine, namespace: pi5}
+spec:
+  modelRef: my-model
+  runtime: my-engine
+  executor: podman
+  image: ghcr.io/example/my-engine:1.0@sha256:...
+```
+
+What the container gets:
+
+- **The image, by digest.** The agent resolves `spec.image` once to the
+  manifest of the host's `linux/<arch>` entry, records it, and runs
+  `podman run <repository>@<digest>`: a tag stays on the image it first
+  named on this host, and a new digest in `spec.image` restarts the engine.
+  The image's entrypoint runs with `spec.args`, then `spec.extraArgs`, after
+  it (the image's `Cmd` when `spec.args` is empty), placeholders replaced. The
+  image must carry its own C library and base libraries: a binary in a
+  `FROM scratch` image, which a host process runs against the host's
+  libraries, does not start in a container. Build such an engine on a base
+  image (`debian:trixie-slim`, for example).
+- **The model at `/models`.** The model's directory is mounted read-only at
+  `/models`, and `{modelPath}` and `{modelDir}` in `spec.args` and
+  `spec.extraArgs` are paths there (`/models/model.gguf`, `/models`). Exec
+  probes and lifecycle handlers run on the host and get the host paths.
+- **The host's network, no published port.** The container shares the host's
+  network namespace, so the engine listens on `127.0.0.1:{port}` as a host
+  process does: the agent's probes, the ingress and the client proxy reach it
+  unchanged, and an engine page with no login stays on loopback. The agent
+  publishes no port.
+- **A read-only root.** The image's filesystem is read-only, with tmpfs on
+  `/tmp`, `/var/tmp` and `/run`; the engine writes only there and to its
+  volumes. An engine that writes under `$HOME` needs `HOME` set to a writable
+  path in the MetalRuntime's `env` (`HOME: /tmp`), or a volume there.
+- **The agent's user.** The engine runs as the agent's own uid and gid
+  (`--userns keep-id`), whatever user the image names, so what it writes into
+  a volume belongs to the agent's user on the host.
+- **Devices through CDI.** Each `spec.devices` entry is a fully qualified
+  [CDI](https://github.com/cncf-tags/container-device-interface) device name,
+  `vendor/class=device`, passed as `podman run --device`. The host's CDI spec
+  says what the device brings: its device nodes, host files mounted into the
+  container and environment. The spec is host configuration, so cluster
+  objects hold no host library path. Put it in `/etc/cdi` or `/run/cdi`, the
+  directories podman reads; a custom `cdi_spec_dirs` in containers.conf is not
+  read by podman 5.4. A device no spec defines refuses the start with
+  `DeviceNotAvailable`. Mount from the host only what must match the host's
+  driver (an accelerator's runtime library, say), never its C library, loader
+  or other base libraries, which can break the image's own. The Hailo-10H
+  page has a [worked CDI spec](/docs/guides/linux-host-agent/hailo#serve-laya-with-the-podman-executor).
+- **Volumes inside `--allowed-volume-roots`.** `spec.volumes` mounts host
+  directories, read-write unless `readOnly`, for state the engine keeps across
+  restarts. Each `hostPath` must resolve, symlinks followed, inside a
+  directory the agent's `--allowed-volume-roots` names (comma-separated
+  absolute directories that exist; none by default), or the start is refused
+  with `VolumeNotAllowed`. `containerPath` may not be `/models` or below it.
+- **No restart policy.** The agent is the container's only owner: it stops
+  it with `podman stop` within the MetalRuntime's
+  `terminationGracePeriodSeconds`, removes it, and waits until podman no
+  longer lists it before it starts a replacement, since a device may admit
+  one process at a time. A start also stops and removes whatever container
+  the service's last engine left.
+- **Labels.** Each container is named `llmkube-<namespace>-<name>` and
+  labeled with the service, its spec hash, image digest and Model weights
+  digest, and the agent's state directory.
+
+The engine's output goes to its log in the model store
+(`metalruntime-<runtime>-<namespace>-<name>.log`), as a host engine's does;
+podman keeps its own copy in a `k8s-file` log, which `podman logs` reads.
+
+`spec.executor: podman` serves MetalRuntimes only. To run llama.cpp in a
+container, write a MetalRuntime whose engine is the llama.cpp server image:
+
+```yaml
+apiVersion: inference.llmkube.dev/v1alpha1
+kind: MetalRuntime
+metadata: {name: llama-server-image, namespace: pi5}
+spec:
+  args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}", --ctx-size, "{contextSize}"]
+  memory: {modelFileFraction: "1.2"}
+```
+
+with `image: ghcr.io/ggml-org/llama.cpp:server-<build>` and `executor:
+podman` on the InferenceService.
+
+**Agent restarts and reboots.** podman's conmon, not the agent, supervises a
+container, so the engine keeps serving while the agent restarts. That needs
+podman's systemd cgroup manager, its default for rootless podman on cgroup
+v2: it places conmon outside the agent's unit, which systemd stops as a
+whole. A restarted agent adopts each container its engine records name while
+it runs and its labels match the record, and removes the containers labeled
+with its state directory that no record names. A host reboot stops every
+container; the agent, a systemd user unit with lingering on, starts again at
+boot, removes the stopped containers and starts each service again.
+`llmkube-metal-agent stop-engines` stops and removes the containers too (pass
+it the agent's `--podman-bin` when the agent has one; `llmkube metal leave`
+does).
+
+**Memory.** A container runs in a cgroup of podman's, outside the agent's, so
+its service is admitted against the host's memory, as a daemon's is. The
+memory watchdog and the engine memory limit (`--engine-memory-limit-factor`)
+measure a container by its cgroup's `memory.current` when the cgroup memory
+controller is delegated to the agent's user, and by the RSS of the processes
+`podman top` lists in it otherwise. With the controller delegated, the agent
+also passes the engine memory limit to podman as `--memory`, which the kernel
+then enforces; `podman info` lists the controllers podman can use under
+`cgroupControllers`. Raspberry Pi OS boots with the memory controller
+disabled, so podman sets no limit there and the watchdog measures RSS; add
+`cgroup_enable=memory` to the kernel command line
+(`/boot/firmware/cmdline.txt`) and reboot to turn it on.
 
 ## Memory
 

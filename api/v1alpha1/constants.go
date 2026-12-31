@@ -139,10 +139,12 @@ const (
 
 // InferenceService spec.executor values. The metal-agent runs the engine as
 // a native process for ExecutorNative (the default, and what an unset value
-// means), and in a Linux VM with the Metal GPU attached for ExecutorVZ.
+// means), in a Linux VM with the Metal GPU attached for ExecutorVZ, and as a
+// rootless podman container on a Linux host for ExecutorPodman.
 const (
 	ExecutorNative = "native"
 	ExecutorVZ     = "vz"
+	ExecutorPodman = "podman"
 )
 
 // InferenceService spec.runtime values served only by the metal-agent
@@ -383,11 +385,23 @@ const (
 	// command the binary rules refuse.
 	ReasonProbeOverrideRejected string = "ProbeOverrideRejected"
 
-	// ReasonExecutorNotAvailable is set when the service asks for
-	// spec.executor vz and the agent cannot run it in a VM: the agent was
+	// ReasonExecutorNotAvailable is set when the service asks for an
+	// spec.executor the agent cannot run it under. For vz: the agent was
 	// started without --enable-experimental-vz or built without the VM guest,
-	// or the runtime has no VM image yet.
+	// or the runtime has no VM image yet. For podman: the host is not Linux,
+	// podman is not found, the runtime is not a MetalRuntime, or the
+	// MetalRuntime is a daemon.
 	ReasonExecutorNotAvailable string = "ExecutorNotAvailable"
+
+	// ReasonDeviceNotAvailable is set when a spec.executor podman service's
+	// MetalRuntime names a CDI device in spec.devices that the host's CDI
+	// specs do not define.
+	ReasonDeviceNotAvailable string = "DeviceNotAvailable"
+
+	// ReasonVolumeNotAllowed is set when a spec.executor podman service's
+	// MetalRuntime mounts a spec.volumes hostPath that resolves outside the
+	// agent's --allowed-volume-roots.
+	ReasonVolumeNotAllowed string = "VolumeNotAllowed"
 
 	// ReasonExecutorNotSupportedByRuntime is set when the service's
 	// MetalRuntime lists spec.executors and the service's spec.executor
@@ -447,6 +461,8 @@ var MetalAgentRefusalReasons = []string{
 	ReasonDeviceInUse,
 	ReasonProbeOverrideRejected,
 	ReasonExecutorNotAvailable,
+	ReasonDeviceNotAvailable,
+	ReasonVolumeNotAllowed,
 	ReasonExecutorNotSupportedByRuntime,
 	ReasonMetalRuntimeNeedsImage,
 	ReasonImagePlatformNotAvailable,

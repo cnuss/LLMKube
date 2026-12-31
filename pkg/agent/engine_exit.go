@@ -87,7 +87,7 @@ func (a *MetalAgent) handleEngineExit(ctx context.Context, key string, proc *Man
 	for ctx.Err() == nil {
 		if restartIn, ok := a.stopForRestart(ctx, key, proc, "exitStatus", status); ok {
 			a.emitInferenceEvent(ctx, proc, corev1.EventTypeWarning, EventReasonEngineExited, "%s",
-				fmt.Sprintf("Engine process %d exited (%s); restarting in %s", proc.PID, status, eventDelay(restartIn))+
+				fmt.Sprintf("%s exited (%s); restarting in %s", exitedEngineName(proc), status, eventDelay(restartIn))+
 					crashedLogHint(proc.logPath))
 			return
 		}
@@ -103,6 +103,15 @@ func (a *MetalAgent) handleEngineExit(ctx context.Context, key string, proc *Man
 		// Ready since the withdrawal above.
 		a.withdrawEndpoint(ctx, proc.Name, proc.Namespace)
 	}
+}
+
+// exitedEngineName names proc's engine in an EngineExited Event: its
+// container for a podman engine, its process otherwise.
+func exitedEngineName(proc *ManagedProcess) string {
+	if proc.MetalRuntime != nil && proc.MetalRuntime.Container != nil {
+		return "Engine container " + proc.MetalRuntime.Container.Name
+	}
+	return fmt.Sprintf("Engine process %d", proc.PID)
 }
 
 // crashedLogHint tells an EngineExited Event's reader where the crashed

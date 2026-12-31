@@ -259,7 +259,8 @@ The defaults:
   model, so 1.5 times a 200 MiB charge would restart it for normal use.
 
 It applies to every engine the agent runs as its own process, llama-server,
-MetalRuntime and vz engines among them. It skips the shared oMLX and Ollama daemons, whose footprint is not one model's.
+MetalRuntime and vz engines among them, and to a `spec.executor: podman`
+engine, measured by its container. It skips the shared oMLX and Ollama daemons, whose footprint is not one model's.
 An engine with no charge (admitted with `--memory-check-mode=warn` after a
 failed estimate) is not limited, and the agent logs that once. An engine
 adopted after an agent restart is limited from its first reconcile, once its

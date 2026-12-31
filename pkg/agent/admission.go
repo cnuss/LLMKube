@@ -95,7 +95,7 @@ func (a *MetalAgent) resolveAdmissionBudget(
 	// admitted model shares it, and a Model budget may not exceed it. An
 	// engine outside the agent's cgroup is measured against the host-wide
 	// budget, every other engine against the cgroup's.
-	hostWide := runsOutsideAgentCgroup(a.resolveRuntime(isvc))
+	hostWide := chargedOutsideAgentCgroup(a.resolveRuntime(isvc), serviceExecutor(isvc))
 	provider := a.memoryProvider
 	if hostWide {
 		provider, _ = hostWideProvider(provider)

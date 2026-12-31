@@ -39,7 +39,8 @@ func vzExecutorISvc(name, modelRef string) *inferencev1alpha1.InferenceService {
 }
 
 // TestValidateExecutorPlacement: only the metal-agent runs an engine in a
-// VM, so spec.executor vz is valid only on a Model the agent picks up.
+// VM or a podman container, so spec.executor vz and podman are valid only on
+// a Model the agent picks up.
 func TestValidateExecutorPlacement(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -50,6 +51,8 @@ func TestValidateExecutorPlacement(t *testing.T) {
 		{name: "vz on metal", executor: inferencev1alpha1.ExecutorVZ, model: placementModel("m", "metal")},
 		{name: "vz on cuda", executor: inferencev1alpha1.ExecutorVZ, model: placementModel("m", "cuda"), wantErrPart: `accelerator "cuda"`},
 		{name: "vz with no hardware block", executor: inferencev1alpha1.ExecutorVZ, model: placementModel("m", ""), wantErrPart: "accelerator unset"},
+		{name: "podman on metal", executor: inferencev1alpha1.ExecutorPodman, model: placementModel("m", "metal")},
+		{name: "podman on cuda", executor: inferencev1alpha1.ExecutorPodman, model: placementModel("m", "cuda"), wantErrPart: `spec.executor "podman"`},
 		{name: "native on cuda", executor: inferencev1alpha1.ExecutorNative, model: placementModel("m", "cuda")},
 		{name: "unset on cuda", executor: "", model: placementModel("m", "cuda")},
 		{name: "unknown model is undecidable", executor: inferencev1alpha1.ExecutorVZ, model: nil},

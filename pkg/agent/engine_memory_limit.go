@@ -22,6 +22,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+
+	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
 
 // An engine's memory limit is a ceiling on its measured footprint (the
@@ -86,7 +88,7 @@ type engineMemoryLimitCandidate struct {
 func (a *MetalAgent) engineMemoryLimitCandidatesLocked() map[string]engineMemoryLimitCandidate {
 	candidates := map[string]engineMemoryLimitCandidate{}
 	for key, p := range a.processes {
-		if p.ModelID != "" || runsOutsideAgentCgroup(p.Runtime) {
+		if (p.ModelID != "" && p.Executor != inferencev1alpha1.ExecutorPodman) || runsOutsideAgentCgroup(p.Runtime) {
 			continue
 		}
 		factor := a.config.EngineMemoryLimit.Factor

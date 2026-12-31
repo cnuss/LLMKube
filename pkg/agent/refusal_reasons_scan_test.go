@@ -54,6 +54,8 @@ import (
 // inferencev1alpha1.MetalAgentRefusalReasons).
 var knownReasonConstants = map[string]string{
 	"EventReasonEndpointNameConflict":          EventReasonEndpointNameConflict,
+	"EventReasonDeviceNotAvailable":            EventReasonDeviceNotAvailable,
+	"EventReasonVolumeNotAllowed":              EventReasonVolumeNotAllowed,
 	"EventReasonModelSourceNotAllowed":         EventReasonModelSourceNotAllowed,
 	"EventReasonExtraArgsRejected":             EventReasonExtraArgsRejected,
 	"EventReasonServiceNameTooLong":            EventReasonServiceNameTooLong,

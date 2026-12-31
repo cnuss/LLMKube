@@ -74,6 +74,9 @@ type MemoryWatchdog struct {
 	// onEngineFootprints, when set, is called with every sample's
 	// MemoryStats.ProcessFootprint, available memory read or not.
 	onEngineFootprints func(footprints map[string]uint64)
+	// containerFootprint, when set, measures a container engine by its
+	// container's name; nil leaves container engines unmeasured.
+	containerFootprint func(container string) (uint64, error)
 	// lastLevel is the level last delivered to onPressure, and normalStreak
 	// counts the consecutive Normal samples since the last higher one. Only
 	// the goroutine running sample touches them.
@@ -96,6 +99,9 @@ type processMemInfo struct {
 	// VM is set for a spec.executor vz engine, whose guest memory is in
 	// its VirtualMachine service process.
 	VM bool
+	// Container names a spec.executor podman engine's container, which
+	// holds its processes; PID is 0 then.
+	Container string
 }
 
 // NewMemoryWatchdog creates a new watchdog.
@@ -163,10 +169,10 @@ func (w *MemoryWatchdog) sample() {
 	processes := w.processes()
 	guestProcesses := w.vmGuestProcesses(processes)
 	for _, p := range processes {
-		footprint, footprintErr := w.processFootprint(p.PID)
+		footprint, footprintErr := w.engineFootprint(p)
 		if footprintErr != nil {
 			w.logger.Debugw("watchdog: failed to get process footprint",
-				"name", p.Name, "pid", p.PID, "error", footprintErr)
+				"name", p.Name, "pid", p.PID, "container", p.Container, "error", footprintErr)
 			if p.VM {
 				stats.UnattributedVMs = append(stats.UnattributedVMs, p.Name)
 			}
@@ -310,6 +316,18 @@ func (w *MemoryWatchdog) vmGuestFootprint(
 			"its guest memory is not counted", "name", p.Name, "pid", p.PID)
 	}
 	return 0, false
+}
+
+// engineFootprint is the footprint of p: its container's for a container
+// engine, its process's otherwise.
+func (w *MemoryWatchdog) engineFootprint(p processMemInfo) (uint64, error) {
+	if p.Container == "" {
+		return w.processFootprint(p.PID)
+	}
+	if w.containerFootprint == nil {
+		return 0, errors.New("the watchdog measures no containers")
+	}
+	return w.containerFootprint(p.Container)
 }
 
 // processFootprint is the provider's ProcessFootprint of pid. A process whose

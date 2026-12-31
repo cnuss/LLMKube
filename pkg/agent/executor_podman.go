@@ -1,0 +1,471 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	corev1 "k8s.io/api/core/v1"
+
+	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
+	"github.com/defilantech/llmkube/pkg/agent/policy"
+)
+
+// containerModelDir is where an engine container sees the model's directory,
+// mounted read-only; {modelDir} and {modelPath} in its args are under it.
+const containerModelDir = "/models"
+
+// Labels on every engine container the agent runs. containerLabelStateDir
+// scopes the containers to the agent whose state directory holds their
+// records, so two agents of one user leave each other's alone.
+const (
+	containerLabelNamespace          = "llmkube.ai/namespace"
+	containerLabelName               = "llmkube.ai/name"
+	containerLabelSpecHash           = "llmkube.ai/spec-hash"
+	containerLabelImageDigest        = "llmkube.ai/image-digest"
+	containerLabelModelWeightsDigest = "llmkube.ai/model-weights-digest"
+	containerLabelStateDir           = "llmkube.ai/agent-state-dir"
+)
+
+// containerGoneTimeout bounds the wait for podman to stop listing a
+// container it removed.
+const containerGoneTimeout = 30 * time.Second
+
+// containerLogDriver is the podman log driver of engine containers: podman
+// keeps their output in a file of its own, which podman logs reads whatever
+// the host's journald keeps for the user.
+const containerLogDriver = "k8s-file"
+
+// engineContainer names the container a MetalRuntime engine runs in under
+// spec.executor podman.
+type engineContainer struct {
+	Name string `json:"name"`
+	ID   string `json:"id"`
+}
+
+// isPodmanExecutor reports whether the service's engine runs in a podman
+// container.
+func isPodmanExecutor(isvc *inferencev1alpha1.InferenceService) bool {
+	return isvc.Spec.Executor == inferencev1alpha1.ExecutorPodman
+}
+
+// engineContainerName is the name of the container that runs the engine of
+// the InferenceService namespace/service.
+func engineContainerName(namespace, service string) string {
+	return "llmkube-" + namespace + "-" + service
+}
+
+// containerVolume is a MetalRuntime volume with its host path resolved.
+type containerVolume struct {
+	HostPath      string
+	ContainerPath string
+	ReadOnly      bool
+}
+
+// VolumeNotAllowedError is a MetalRuntime volume whose hostPath resolves
+// outside the agent's --allowed-volume-roots, or does not resolve.
+type VolumeNotAllowedError struct {
+	MetalRuntime string
+	HostPath     string
+	Resolved     string
+	Roots        []string
+	Err          error
+}
+
+func (e *VolumeNotAllowedError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("MetalRuntime %q spec.volumes hostPath %s does not resolve: %v",
+			e.MetalRuntime, e.HostPath, e.Err)
+	}
+	roots := "none"
+	if len(e.Roots) > 0 {
+		roots = strings.Join(e.Roots, ", ")
+	}
+	return fmt.Sprintf("MetalRuntime %q spec.volumes hostPath %s resolves to %s, outside the agent's "+
+		"--allowed-volume-roots (%s); start the agent with --allowed-volume-roots naming a directory that holds it",
+		e.MetalRuntime, e.HostPath, e.Resolved, roots)
+}
+
+// resolveContainerVolumes resolves rt's spec.volumes, symlinks followed, and
+// refuses one whose hostPath is not inside roots with a
+// *VolumeNotAllowedError.
+func resolveContainerVolumes(rt *resolvedMetalRuntime, roots policy.Roots, home string) ([]containerVolume, error) {
+	volumes := make([]containerVolume, 0, len(rt.Spec.Volumes))
+	for _, v := range rt.Spec.Volumes {
+		resolved, err := policy.ResolvePath(v.HostPath, "/", home)
+		if err != nil {
+			return nil, &VolumeNotAllowedError{MetalRuntime: rt.Name, HostPath: v.HostPath, Err: err}
+		}
+		if !roots.Contains(resolved) || strings.Contains(resolved, ",") {
+			return nil, &VolumeNotAllowedError{MetalRuntime: rt.Name, HostPath: v.HostPath, Resolved: resolved,
+				Roots: roots.Dirs()}
+		}
+		volumes = append(volumes, containerVolume{HostPath: resolved, ContainerPath: v.ContainerPath,
+			ReadOnly: v.ReadOnly})
+	}
+	return volumes, nil
+}
+
+// containerRunSpec is what podmanRunArgs starts one engine container with.
+type containerRunSpec struct {
+	Name   string
+	Labels map[string]string
+	// Image is the image reference, pinned by digest.
+	Image string
+	// ModelDir is the host directory mounted read-only at
+	// containerModelDir; empty mounts none.
+	ModelDir string
+	Volumes  []containerVolume
+	// Devices are fully qualified CDI device names.
+	Devices []string
+	// Env is NAME=value entries; PassthroughEnv names variables podman
+	// passes on from its own environment.
+	Env            []string
+	PassthroughEnv []string
+	// MemoryLimitBytes is the container's cgroup memory limit; 0 sets none.
+	MemoryLimitBytes uint64
+	// Args follow the image: they replace its Cmd and go to its entrypoint.
+	Args []string
+}
+
+// podmanRunArgs is the podman command line that starts spec's container:
+// detached, with no restart policy, so only the agent restarts it; on the
+// host's network with no published port, so the engine listens on loopback
+// as a host process does; with a read-only root and tmpfs on /tmp, /var/tmp
+// and /run, so the engine writes only there and to its volumes; and as the
+// agent's own uid and gid (keep-id), so a volume's files keep the host
+// owner.
+func podmanRunArgs(spec containerRunSpec) []string {
+	args := []string{"run", "--detach", "--name", spec.Name, "--network", "host", "--pull", "never",
+		"--log-driver", containerLogDriver, "--read-only", "--read-only-tmpfs=true", "--userns", "keep-id"}
+	labelKeys := make([]string, 0, len(spec.Labels))
+	for key := range spec.Labels {
+		labelKeys = append(labelKeys, key)
+	}
+	slices.Sort(labelKeys)
+	for _, key := range labelKeys {
+		args = append(args, "--label", key+"="+spec.Labels[key])
+	}
+	if spec.ModelDir != "" {
+		args = append(args, "--mount", bindMount(spec.ModelDir, containerModelDir, true))
+	}
+	for _, v := range spec.Volumes {
+		args = append(args, "--mount", bindMount(v.HostPath, v.ContainerPath, v.ReadOnly))
+	}
+	for _, device := range spec.Devices {
+		args = append(args, "--device", device)
+	}
+	for _, entry := range spec.Env {
+		args = append(args, "--env", entry)
+	}
+	for _, envName := range spec.PassthroughEnv {
+		args = append(args, "--env", envName)
+	}
+	if spec.MemoryLimitBytes > 0 {
+		args = append(args, "--memory", strconv.FormatUint(spec.MemoryLimitBytes, 10))
+	}
+	return append(append(args, spec.Image), spec.Args...)
+}
+
+// bindMount is podman's --mount value binding hostPath at containerPath.
+func bindMount(hostPath, containerPath string, readOnly bool) string {
+	mount := "type=bind,source=" + hostPath + ",destination=" + containerPath
+	if readOnly {
+		mount += ",ro=true"
+	}
+	return mount
+}
+
+// pinnedImageReference is reference's repository at digest.
+func pinnedImageReference(reference string, digest v1.Hash) (string, error) {
+	ref, err := name.ParseReference(reference)
+	if err != nil {
+		return "", fmt.Errorf("image reference %q: %w", reference, err)
+	}
+	return ref.Context().Digest(digest.String()).String(), nil
+}
+
+// containerTemplateValues are values with {modelPath} and {modelDir} as the
+// container sees them: model's directory is containerModelDir.
+func containerTemplateValues(values templateValues, model metalRuntimeModel) templateValues {
+	if model.Dir == "" {
+		return values
+	}
+	values.ModelDir = containerModelDir
+	values.ModelPath = containerModelDir
+	if rel, err := filepath.Rel(model.Dir, model.Path); err == nil && filepath.IsLocal(rel) {
+		values.ModelPath = path.Join(containerModelDir, filepath.ToSlash(rel))
+	}
+	return values
+}
+
+// containerLabels are the labels of the container that runs config's engine
+// from the image at imageDigest.
+func (e *MetalRuntimeExecutor) containerLabels(config ExecutorConfig, imageDigest string) map[string]string {
+	labels := map[string]string{
+		inferencev1alpha1.LabelManagedBy: inferencev1alpha1.ManagedByMetalAgent,
+		containerLabelNamespace:          config.Namespace,
+		containerLabelName:               config.Name,
+		containerLabelImageDigest:        imageDigest,
+		containerLabelStateDir:           e.containerStateDir,
+	}
+	if config.SpecHash != "" {
+		labels[containerLabelSpecHash] = config.SpecHash
+	}
+	if config.ModelWeightsDigest != "" {
+		labels[containerLabelModelWeightsDigest] = config.ModelWeightsDigest
+	}
+	return labels
+}
+
+// passthroughEnvNames are the --engine-env-passthrough names set in the
+// agent's environment, which podman passes on to the container.
+func (e *MetalRuntimeExecutor) passthroughEnvNames() []string {
+	var names []string
+	for _, n := range e.envPassthrough {
+		if _, ok := os.LookupEnv(n); ok {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// containerArgs are the args after the image: spec.args, then spec.extraArgs,
+// placeholders replaced with values; the image's Cmd stands in for spec.args
+// when it is empty, as for an image engine on the host.
+func (e *MetalRuntimeExecutor) containerArgs(ctx context.Context, config ExecutorConfig, rt *resolvedMetalRuntime,
+	image string, values templateValues) ([]string, error) {
+	runtimeArgs, err := renderTemplate(rt.Spec.Args, values)
+	if err != nil {
+		return nil, err
+	}
+	extraArgs, err := renderTemplate(config.ExtraArgs, values)
+	if err != nil {
+		return nil, err
+	}
+	if len(runtimeArgs) == 0 && len(extraArgs) > 0 {
+		if runtimeArgs, err = e.containers.ImageCommand(ctx, image); err != nil {
+			return nil, err
+		}
+	}
+	return append(runtimeArgs, extraArgs...), nil
+}
+
+// startContainer runs the service's spec.image as a podman container, then
+// lifecycle.postStart next to the startup probe, as startBinary does for a
+// host process. The service's previous container is stopped and removed
+// first, since a device the engine uses may admit one process at a time. A
+// failed postStart or probe stops and removes the container.
+func (e *MetalRuntimeExecutor) startContainer(ctx context.Context, config ExecutorConfig, rt *resolvedMetalRuntime,
+	engine *metalRuntimeEngine, postStart *corev1.LifecycleHandler, target metalRuntimeProbeTarget,
+	model metalRuntimeModel,
+) (*ManagedProcess, error) {
+	switch {
+	case e.containers == nil:
+		return nil, errors.New("this agent runs no podman")
+	case config.EngineImage == "":
+		return nil, fmt.Errorf("MetalRuntime %q: spec.executor %s runs the service's spec.image, and it sets none",
+			rt.Name, inferencev1alpha1.ExecutorPodman)
+	case e.engineImages == nil:
+		return nil, fmt.Errorf("image %s: this agent has no image store", config.EngineImage)
+	}
+	digest, err := e.engineImages.Resolve(ctx, config.EngineImage)
+	if err != nil {
+		return nil, err
+	}
+	image, err := pinnedImageReference(config.EngineImage, digest)
+	if err != nil {
+		return nil, err
+	}
+	volumes, err := resolveContainerVolumes(rt, e.volumeRoots, e.home)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(model.Dir, ",") {
+		return nil, fmt.Errorf("model directory %s holds a comma, which a podman bind mount cannot carry", model.Dir)
+	}
+	containerName := engineContainerName(config.Namespace, config.Name)
+	grace := rt.gracePeriod()
+	if err := stopEngineContainer(ctx, e.containers, containerName, grace); err != nil {
+		return nil, fmt.Errorf("stop the service's previous container %s: %w", containerName, err)
+	}
+	if err := e.containers.Pull(ctx, image); err != nil {
+		return nil, err
+	}
+	args, err := e.containerArgs(ctx, config, rt, image, containerTemplateValues(target.Values, model))
+	if err != nil {
+		return nil, err
+	}
+	spec := containerRunSpec{
+		Name: containerName, Labels: e.containerLabels(config, digest.String()), Image: image, ModelDir: model.Dir,
+		Volumes: volumes, Devices: rt.Spec.Devices, Env: engine.Env, PassthroughEnv: e.passthroughEnvNames(),
+		MemoryLimitBytes: config.ContainerMemoryLimitBytes, Args: args,
+	}
+	port := target.Port
+	e.logger.Infow("starting MetalRuntime engine container",
+		"metalRuntime", rt.Name, "container", containerName, "image", image, "args", args,
+		"modelDir", model.Dir, "devices", rt.Spec.Devices, "memoryLimitBytes", spec.MemoryLimitBytes, "port", port)
+
+	logPath := e.processLogPath(rt.Name, config.Namespace, config.Name)
+	logFile, err := openEngineLog("MetalRuntime "+rt.Name, logPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = logFile.Close() }()
+	containerID, err := e.containers.Run(ctx, podmanRunArgs(spec))
+	if err != nil {
+		return nil, err
+	}
+	removeContainer := func() {
+		if stopErr := stopEngineContainer(context.Background(), e.containers, containerName, grace); stopErr != nil {
+			e.logger.Warnw("failed to remove a MetalRuntime engine container whose start failed",
+				"metalRuntime", rt.Name, "container", containerName, "error", stopErr)
+		}
+	}
+	engine.Container = &engineContainer{Name: containerName, ID: containerID}
+	config.metalRuntimeEngine = engine
+	if config.OnSpawned != nil {
+		if err := config.OnSpawned(SpawnedProcess{
+			Port: port, ModelPath: target.Values.ModelPath, LogPath: logPath, BindHost: bindHost(config),
+			MetalRuntime: engine, Executor: inferencev1alpha1.ExecutorPodman,
+		}); err != nil {
+			removeContainer()
+			return nil, fmt.Errorf("record spawned container: %w", err)
+		}
+	}
+	if err := e.containers.FollowLogs(containerName, time.Time{}, logFile); err != nil {
+		e.logger.Warnw("cannot copy the engine container's output to its log",
+			"container", containerName, "log", logPath, "error", err)
+	}
+	exit, err := e.containers.WatchExit(containerName)
+	if err != nil {
+		removeContainer()
+		return nil, err
+	}
+
+	process := &ManagedProcess{
+		Name:              config.Name,
+		Namespace:         config.Namespace,
+		Port:              port,
+		ModelPath:         target.Values.ModelPath,
+		ModelID:           target.Values.ServedModel,
+		MetalRuntime:      engine,
+		Executor:          inferencev1alpha1.ExecutorPodman,
+		StartedAt:         time.Now(),
+		exit:              exit,
+		logPath:           logPath,
+		EngineImageDigest: digest.String(),
+	}
+	if err := startWithPostStart(engine.Probes, postStart, target, exit.done); err != nil {
+		removeContainer()
+		if errors.Is(err, errChildExited) {
+			return nil, withLogTail(fmt.Errorf("MetalRuntime %q engine container %w (%s)", rt.Name, err,
+				exit.status()), logPath)
+		}
+		return nil, withLogTail(fmt.Errorf("MetalRuntime %q engine container failed its %w", rt.Name, err), logPath)
+	}
+	process.Healthy = true
+	e.logger.Infow("MetalRuntime engine container ready",
+		"metalRuntime", rt.Name, "container", containerName, "port", port, "modelID", process.ModelID)
+	return process, nil
+}
+
+// stopEngineContainer stops container within grace, removes it, and returns
+// once podman no longer has it, so a replacement that needs a device only one
+// process may hold starts after it is free. A container that does not exist
+// is stopped.
+func stopEngineContainer(
+	ctx context.Context, containers containerRuntime, container string, grace time.Duration,
+) error {
+	if err := containers.Stop(ctx, container, grace); err != nil && !errors.Is(err, errContainerNotFound) {
+		return err
+	}
+	if err := containers.Remove(ctx, container); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(containerGoneTimeout)
+	for {
+		_, err := containers.Inspect(ctx, container)
+		switch {
+		case errors.Is(err, errContainerNotFound):
+			return nil
+		case err != nil:
+			return err
+		case !time.Now().Before(deadline):
+			return fmt.Errorf("container %s still exists %s after its removal", container, containerGoneTimeout)
+		}
+		sleepUntil(deadline, stopPollInterval)
+	}
+}
+
+// containerMemoryCurrentFile is the cgroup v2 file holding a cgroup's
+// memory use.
+const containerMemoryCurrentFile = "memory.current"
+
+// defaultCgroupRoot is the cgroup v2 mount.
+const defaultCgroupRoot = "/sys/fs/cgroup"
+
+// measureContainerFootprint is the memory container uses: its cgroup's
+// memory.current when the memory controller is on for it, otherwise the sum
+// of the RSS of the processes in it.
+func measureContainerFootprint(ctx context.Context, containers containerRuntime, container, cgroupRoot string,
+	processes MemoryProvider) (uint64, error) {
+	state, err := containers.Inspect(ctx, container)
+	if err != nil {
+		return 0, err
+	}
+	if !state.Running {
+		return 0, fmt.Errorf("container %s is not running", container)
+	}
+	if state.CgroupPath != "" {
+		raw, err := os.ReadFile(filepath.Join(cgroupRoot, state.CgroupPath, containerMemoryCurrentFile))
+		if err == nil {
+			if current, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64); err == nil {
+				return current, nil
+			}
+		}
+	}
+	pids, err := containers.ProcessIDs(ctx, container)
+	if err != nil {
+		return 0, err
+	}
+	var total uint64
+	var measured int
+	for _, pid := range pids {
+		rss, err := processes.ProcessFootprint(pid)
+		if err != nil {
+			continue // exited since podman top listed it
+		}
+		total += rss
+		measured++
+	}
+	if measured == 0 {
+		return 0, fmt.Errorf("container %s: no process in it could be measured", container)
+	}
+	return total, nil
+}
