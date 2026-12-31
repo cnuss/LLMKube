@@ -131,6 +131,7 @@ func (a *MetalAgent) sampleVMGuestMemory(ctx context.Context, now time.Time) {
 		vmGuestMemoryTotalBytes.WithLabelValues(p.Name, p.Namespace).Set(float64(record.TotalBytes))
 		vmGuestMemoryAvailableBytes.WithLabelValues(p.Name, p.Namespace).Set(float64(record.AvailableBytes))
 		vmGuestEngineRSSBytes.WithLabelValues(p.Name, p.Namespace).Set(float64(record.EngineRSSBytes))
+		vmGuestBalloonBytes.WithLabelValues(p.Name, p.Namespace).Set(float64(record.BalloonBytes))
 
 		low := vmGuestMemoryLow(record)
 		state := a.vmGuestMemory[key]
@@ -159,6 +160,7 @@ func (a *MetalAgent) sampleVMGuestMemory(ctx context.Context, now time.Time) {
 		vmGuestMemoryTotalBytes.DeleteLabelValues(state.name, state.namespace)
 		vmGuestMemoryAvailableBytes.DeleteLabelValues(state.name, state.namespace)
 		vmGuestEngineRSSBytes.DeleteLabelValues(state.name, state.namespace)
+		vmGuestBalloonBytes.DeleteLabelValues(state.name, state.namespace)
 	}
 }
 

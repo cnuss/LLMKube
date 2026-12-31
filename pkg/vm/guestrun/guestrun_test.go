@@ -59,16 +59,17 @@ func TestGuestMemoryRoundTrip(t *testing.T) {
 	meminfo := "MemTotal:        3989504 kB\nMemFree:          500000 kB\nMemAvailable:    2770000 kB\n" +
 		"Shmem:            818500 kB\n"
 	status := "Name:\tllama-server\nVmRSS:\t  420000 kB\n"
-	memory, err := ParseGuestMemory(meminfo, status)
+	vmstat := "nr_free_pages 1000\nnr_balloon_pages 16384\nballoon_inflate 20000\n"
+	memory, err := ParseGuestMemory(meminfo, vmstat, status, 16384)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := GuestMemory{TotalBytes: 3989504 << 10, AvailableBytes: 2770000 << 10, ShmemBytes: 818500 << 10,
-		EngineRSSBytes: 420000 << 10}
+		EngineRSSBytes: 420000 << 10, BalloonBytes: 16384 * 16384}
 	if memory != want {
 		t.Fatalf("ParseGuestMemory = %+v, want %+v", memory, want)
 	}
-	if _, err := ParseGuestMemory("MemFree: 1 kB\n", ""); err == nil {
+	if _, err := ParseGuestMemory("MemFree: 1 kB\n", "", "", 16384); err == nil {
 		t.Error("a meminfo without MemTotal and MemAvailable was parsed")
 	}
 	var reports []GuestMemory

@@ -96,6 +96,7 @@ func run() int {
 		return 127
 	}
 
+	logBalloonFeatures()
 	control := newControlChannel()
 	go control.accept(func() { stopEngine(engine, time.Duration(spec.StopGraceSeconds)*time.Second) })
 	go control.reportMemory(engine.Pid)
@@ -292,6 +293,29 @@ func (c *controlChannel) accept(onStop func()) {
 	}
 }
 
+// virtioBalloonDeviceID is the memory balloon's virtio device id.
+const virtioBalloonDeviceID = "0x0005"
+
+// logBalloonFeatures logs the memory balloon's negotiated virtio features:
+// with deflate-on-OOM (bit 2) the guest's MemTotal still counts what the
+// balloon holds.
+func logBalloonFeatures() {
+	devices, _ := filepath.Glob("/sys/bus/virtio/devices/virtio*")
+	for _, device := range devices {
+		id, err := os.ReadFile(filepath.Join(device, "device"))
+		if err != nil || strings.TrimSpace(string(id)) != virtioBalloonDeviceID {
+			continue
+		}
+		features, err := os.ReadFile(filepath.Join(device, "features"))
+		if err != nil {
+			continue
+		}
+		bits := strings.TrimSpace(string(features))
+		deflateOnOOM := len(bits) > 2 && bits[2] == '1'
+		fmt.Fprintf(os.Stderr, "llmkube-init: memory balloon features %s (deflate-on-OOM %t)\n", bits, deflateOnOOM)
+	}
+}
+
 // compactMemory has the kernel compact free memory into contiguous blocks,
 // so the balloon the host inflates next takes whole free pages.
 func compactMemory() {
@@ -310,8 +334,10 @@ func (c *controlChannel) reportMemory(enginePID int) {
 		if err != nil {
 			continue
 		}
+		vmstat, _ := os.ReadFile("/proc/vmstat")
 		engineStatus, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", enginePID))
-		memory, err := guestrun.ParseGuestMemory(string(meminfo), string(engineStatus))
+		memory, err := guestrun.ParseGuestMemory(string(meminfo), string(vmstat), string(engineStatus),
+			uint64(os.Getpagesize())) //nolint:gosec // G115: a page size is positive
 		if err != nil {
 			continue
 		}

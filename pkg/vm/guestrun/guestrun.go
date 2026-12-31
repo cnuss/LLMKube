@@ -129,11 +129,15 @@ type GuestMemory struct {
 	ShmemBytes uint64 `json:"shmemBytes"`
 	// EngineRSSBytes is the engine process's VmRSS.
 	EngineRSSBytes uint64 `json:"engineRSSBytes"`
+	// BalloonBytes is what the memory balloon holds now (/proc/vmstat's
+	// nr_balloon_pages): MemAvailable excludes it, and MemTotal still
+	// counts it when the device negotiated deflate-on-OOM.
+	BalloonBytes uint64 `json:"balloonBytes"`
 }
 
-// ParseGuestMemory reads a GuestMemory from /proc/meminfo and the engine's
-// /proc/<pid>/status.
-func ParseGuestMemory(meminfo, engineStatus string) (GuestMemory, error) {
+// ParseGuestMemory reads a GuestMemory from /proc/meminfo, /proc/vmstat,
+// the engine's /proc/<pid>/status and the guest's page size.
+func ParseGuestMemory(meminfo, vmstat, engineStatus string, pageBytes uint64) (GuestMemory, error) {
 	fields := map[string]uint64{}
 	for _, text := range []string{meminfo, engineStatus} {
 		for _, line := range strings.Split(text, "\n") {
@@ -158,9 +162,15 @@ func ParseGuestMemory(meminfo, engineStatus string) (GuestMemory, error) {
 	if _, ok := fields["MemAvailable"]; !ok {
 		return GuestMemory{}, fmt.Errorf("no MemAvailable in /proc/meminfo")
 	}
+	var balloonPages uint64
+	for _, line := range strings.Split(vmstat, "\n") {
+		if value, ok := strings.CutPrefix(line, "nr_balloon_pages "); ok {
+			balloonPages, _ = strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+		}
+	}
 	return GuestMemory{
 		TotalBytes: fields["MemTotal"], AvailableBytes: fields["MemAvailable"], ShmemBytes: fields["Shmem"],
-		EngineRSSBytes: fields["VmRSS"],
+		EngineRSSBytes: fields["VmRSS"], BalloonBytes: balloonPages * pageBytes,
 	}, nil
 }
 
@@ -172,8 +182,8 @@ func ControlExitLine(status int) string {
 
 // ControlMemoryLine is the line the init writes to report memory.
 func ControlMemoryLine(memory GuestMemory) string {
-	return fmt.Sprintf("%s%d %d %d %d\n", controlMemoryPrefix, memory.TotalBytes, memory.AvailableBytes,
-		memory.ShmemBytes, memory.EngineRSSBytes)
+	return fmt.Sprintf("%s%d %d %d %d %d\n", controlMemoryPrefix, memory.TotalBytes, memory.AvailableBytes,
+		memory.ShmemBytes, memory.EngineRSSBytes, memory.BalloonBytes)
 }
 
 // ReadControl reads the init's lines from r, handing each memory report to
@@ -185,8 +195,8 @@ func ReadControl(r io.Reader, onMemory func(GuestMemory)) (int, error) {
 		line := scanner.Text()
 		if values, ok := strings.CutPrefix(line, controlMemoryPrefix); ok {
 			var memory GuestMemory
-			if _, err := fmt.Sscanf(values, "%d %d %d %d", &memory.TotalBytes, &memory.AvailableBytes,
-				&memory.ShmemBytes, &memory.EngineRSSBytes); err == nil && onMemory != nil {
+			if _, err := fmt.Sscanf(values, "%d %d %d %d %d", &memory.TotalBytes, &memory.AvailableBytes,
+				&memory.ShmemBytes, &memory.EngineRSSBytes, &memory.BalloonBytes); err == nil && onMemory != nil {
 				onMemory(memory)
 			}
 			continue

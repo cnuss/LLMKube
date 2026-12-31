@@ -200,17 +200,24 @@ guest's page cache would keep that memory on the host for the VM's life.
 Each VM has a virtio memory balloon (`VZVirtioTraditionalMemoryBalloonDevice`;
 the guest kernel has `CONFIG_VIRTIO_BALLOON`). VZ offers no free page
 reporting, so the VM process steers the balloon from the guest's memory
-reports:
+reports. Each report carries what the balloon actually holds
+(`nr_balloon_pages`), and the policy works from MemAvailable: with
+deflate-on-OOM negotiated, the guest's MemTotal still counts the balloon's
+pages. The VM's log shows the negotiated features at boot
+(`llmkube-init: memory balloon features …`).
 
-- The guest keeps what it uses (MemTotal less MemAvailable) plus a margin:
-  512 MiB or an eighth of the VM's memory, whichever is larger.
-- Memory goes back to the host slowly: at most 256 MiB every 20 seconds,
-  after the guest compacts its memory, and never in the first 20 seconds.
+- The guest keeps a margin available: 512 MiB or an eighth of the VM's
+  memory, whichever is larger.
+- Memory goes back to the host a 256 MiB step at a time, only while the
+  guest has the margin plus a step available, at most every 20 seconds and
+  never in the first 20, after the guest compacts its memory. Each step
+  waits until a report shows the balloon took in the last one.
 - Memory comes back to the guest at once: all of it when MemAvailable falls
-  under half the margin, and up to twice the margin over what it uses when
-  it uses more than it kept.
+  under half the margin. The guest's kernel also deflates the balloon on
+  its own before its OOM killer acts.
 - The target stays between VZ's `minimumAllowedMemorySize` and the VM's
-  memory. The VM's log names every target it sets.
+  memory. The VM's log names every target it sets, and
+  `llmkube_metal_agent_vm_guest_balloon_bytes` what the balloon holds.
 
 ## Startup
 
