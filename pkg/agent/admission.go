@@ -56,6 +56,41 @@ func (a *MetalAgent) admissionEstimate(
 	return a.withVMGuestMemory(estimate, isvc), contextSize, nil
 }
 
+// modelHeaderReadmission is the ExecutorConfig.ReadmitWithModelHeader of a
+// start admitted with admittedEstimate, or nil when that estimate counts the
+// KV cache. It runs checkMemoryAdmission again, which reads the attention
+// shape from the staged file's GGUF header, and stores the estimate and
+// context size it admits the start with in admittedEstimate and
+// admittedContextSize.
+func (a *MetalAgent) modelHeaderReadmission(
+	isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model, cacheTypeK, cacheTypeV string,
+	admittedEstimate *MemoryEstimate, admittedContextSize *int,
+) func(context.Context, *ExecutorConfig) error {
+	if admittedEstimate.KVCacheNotCounted == "" {
+		return nil
+	}
+	return func(ctx context.Context, config *ExecutorConfig) error {
+		uncountedEstimate := *admittedEstimate
+		estimate, contextSize, err := a.checkMemoryAdmission(ctx, isvc, model, *admittedContextSize,
+			cacheTypeK, cacheTypeV)
+		if err != nil {
+			return err
+		}
+		a.logger.Infow("re-estimated a start's memory charge from the staged model's GGUF header",
+			"namespace", isvc.Namespace, "name", isvc.Name,
+			"previousEstimate", formatMemory(uncountedEstimate.TotalBytes),
+			"estimate", formatMemory(estimate.TotalBytes), "kvCache", kvCacheLogValue(estimate))
+		*admittedEstimate, *admittedContextSize = estimate, contextSize
+		config.AdmittedMemoryBytes = estimate.TotalBytes
+		config.PromptMemory = nil
+		if limits, ok := a.nativePromptMemoryLimits(isvc, estimate); ok {
+			config.PromptMemory = &limits
+		}
+		config.ContainerMemoryLimitBytes = a.containerMemoryLimitBytes(isvc, estimate.TotalBytes)
+		return nil
+	}
+}
+
 // admissionBudget is the budget an estimate is measured against, resolved from
 // the Model and this host exactly as a fresh admission resolves it.
 type admissionBudget struct {
@@ -185,13 +220,16 @@ func (b *admissionBudget) shortfallMessage() string {
 
 // admissionFit is the outcome of the fit check: whether the estimate fits on
 // its own and next to committed memory, the refusal message when it does not,
-// the log fields that go with that message, and the committed total the pass
-// log reports.
+// and the log fields that go with that message. A fit carries the budget
+// with the least memory left after the estimate (host-wide, or the agent
+// cgroup's), the memory committed against it, and what is left.
 type admissionFit struct {
-	fits      bool
-	message   string
-	logKV     []interface{}
-	committed uint64
+	fits                    bool
+	message                 string
+	logKV                   []interface{}
+	sharedBudget            uint64
+	committed               uint64
+	freeAfterAdmissionBytes uint64
 }
 
 // fitAdmissionLocked reports whether estimate fits on its own and next to every
@@ -219,17 +257,23 @@ func (a *MetalAgent) fitAdmissionWithoutLocked(
 	// must also fit next to the other in-cgroup services under the cgroup's
 	// budget.
 	committed, holders := a.committedMemoryWithoutLocked(excluded, false)
-	if msg, ok := memoryRefusal(estimate.TotalBytes, committed, max(b.host, b.budget.BudgetBytes), holders); !ok {
+	hostCapacity := max(b.host, b.budget.BudgetBytes)
+	if msg, ok := memoryRefusal(estimate.TotalBytes, committed, hostCapacity, holders); !ok {
 		return admissionFit{message: msg, logKV: []interface{}{"committed", formatMemory(committed)}}
 	}
+	fit := admissionFit{fits: true, sharedBudget: hostCapacity, committed: committed,
+		freeAfterAdmissionBytes: hostCapacity - committed - estimate.TotalBytes}
 	if !b.hostWide {
 		inCgroup, inCgroupHolders := a.committedMemoryWithoutLocked(excluded, true)
 		capacity := max(b.service, b.budget.BudgetBytes)
 		if msg, ok := memoryRefusal(estimate.TotalBytes, inCgroup, capacity, inCgroupHolders); !ok {
 			return admissionFit{message: msg, logKV: []interface{}{"committed", formatMemory(inCgroup)}}
 		}
+		if free := capacity - inCgroup - estimate.TotalBytes; free < fit.freeAfterAdmissionBytes {
+			fit.sharedBudget, fit.committed, fit.freeAfterAdmissionBytes = capacity, inCgroup, free
+		}
 	}
-	return admissionFit{fits: true, committed: committed}
+	return fit
 }
 
 // servingChargeReportPrefix opens the report a serving engine's charge writes

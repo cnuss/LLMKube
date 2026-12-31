@@ -126,10 +126,16 @@ func (a *MetalAgent) refuseStart(
 // status, a health-check timeout, ...) is not a refusal: it is reported as
 // StartFailed and retried on the restart backoff (failStart, #2404). Split
 // out of reconcileProcess, rather than inlined as an extra branch there, to
-// keep its cyclomatic complexity from crossing the linter's threshold.
+// keep its cyclomatic complexity from crossing the linter's threshold. A
+// *ModelHeaderReadmissionError is returned as the refusal or failure
+// admission already reported.
 func (a *MetalAgent) handleStartProcessError(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, model *inferencev1alpha1.Model, startErr error,
 ) error {
+	var readmissionErr *ModelHeaderReadmissionError
+	if errors.As(startErr, &readmissionErr) {
+		return readmissionErr.Err
+	}
 	var digestErr *ModelDigestMismatchError
 	if errors.As(startErr, &digestErr) {
 		a.digestMismatches.record(

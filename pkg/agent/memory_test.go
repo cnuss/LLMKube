@@ -545,9 +545,6 @@ func TestCheckMemoryBudget_Fits(t *testing.T) {
 	if budget.BudgetBytes != expectedBudget {
 		t.Errorf("BudgetBytes = %d, want %d", budget.BudgetBytes, expectedBudget)
 	}
-	if budget.HeadroomBytes != expectedBudget-estimate.TotalBytes {
-		t.Errorf("HeadroomBytes = %d, want %d", budget.HeadroomBytes, expectedBudget-estimate.TotalBytes)
-	}
 }
 
 func TestCheckMemoryBudget_DoesNotFit(t *testing.T) {
@@ -560,9 +557,6 @@ func TestCheckMemoryBudget_DoesNotFit(t *testing.T) {
 	}
 	if budget.Fits {
 		t.Error("expected model to NOT fit within budget")
-	}
-	if budget.HeadroomBytes != 0 {
-		t.Errorf("HeadroomBytes should be 0 when model doesn't fit, got %d", budget.HeadroomBytes)
 	}
 }
 
@@ -578,9 +572,6 @@ func TestCheckMemoryBudget_ExactlyAtLimit(t *testing.T) {
 	}
 	if !budget.Fits {
 		t.Error("expected model to fit when exactly at budget limit")
-	}
-	if budget.HeadroomBytes != 0 {
-		t.Errorf("HeadroomBytes = %d, want 0 at exact limit", budget.HeadroomBytes)
 	}
 }
 
@@ -802,10 +793,6 @@ func TestCheckMemoryBudgetAbsolute_Fits(t *testing.T) {
 	if budget.BudgetBytes != 24*1024*1024*1024 {
 		t.Errorf("BudgetBytes = %d, want %d", budget.BudgetBytes, uint64(24*1024*1024*1024))
 	}
-	expectedHeadroom := uint64(14 * 1024 * 1024 * 1024)
-	if budget.HeadroomBytes != expectedHeadroom {
-		t.Errorf("HeadroomBytes = %d, want %d", budget.HeadroomBytes, expectedHeadroom)
-	}
 }
 
 func TestCheckMemoryBudgetAbsolute_DoesNotFit(t *testing.T) {
@@ -814,9 +801,6 @@ func TestCheckMemoryBudgetAbsolute_DoesNotFit(t *testing.T) {
 
 	if budget.Fits {
 		t.Error("expected model to NOT fit within absolute budget")
-	}
-	if budget.HeadroomBytes != 0 {
-		t.Errorf("HeadroomBytes should be 0 when model doesn't fit, got %d", budget.HeadroomBytes)
 	}
 }
 

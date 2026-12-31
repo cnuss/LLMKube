@@ -107,6 +107,9 @@ spec:
   (`ghcr.io/ggml-org/llama.cpp:server-b11854`).
 - `spec.resources.cpu` and `spec.resources.memory` size the VM. Unset, it gets
   4 CPUs and 4 GiB.
+- Without `spec.contextSize` the engine gets `--ctx-size 2048`, as a native
+  engine does, and memory admission charges the KV cache for that context.
+  A `--ctx-size` or `-c` in `spec.extraArgs` is the one the engine runs.
 - `spec.env` entries need a literal `value`; `valueFrom` cannot be resolved
   outside the cluster.
 - The model is shared read-only into the VM at `/models`. A single file is

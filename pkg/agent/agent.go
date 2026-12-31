@@ -1924,6 +1924,8 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	cfg.SpecHash = desiredHash
 	cfg.ModelWeightsDigest = modelWeightsDigest(model)
 	cfg.ContainerMemoryLimitBytes = a.containerMemoryLimitBytes(isvc, admittedEstimate.TotalBytes)
+	cfg.ReadmitWithModelHeader = a.modelHeaderReadmission(isvc, model, cacheTypeK, cacheTypeV,
+		&admittedEstimate, &admittedContextSize)
 	ns, name := isvc.Namespace, isvc.Name
 	cfg.OnSpawned = a.recordOnSpawn(ns, name, runtime)
 	// A start that fails after the provisional record was written leaves no
@@ -2908,6 +2910,7 @@ func (a *MetalAgent) checkMemoryAdmission(
 	key := types.NamespacedName{Namespace: isvc.Namespace, Name: isvc.Name}.String()
 	a.mu.Lock()
 	fit := a.fitAdmissionLocked(key, b, estimate)
+	admittedFit := fit
 	var victims []preemptionVictim
 	if !fit.fits {
 		victims = a.preemptForAdmissionLocked(key, isvc.Spec.Priority, b, estimate)
@@ -2916,6 +2919,11 @@ func (a *MetalAgent) checkMemoryAdmission(
 			return MemoryEstimate{}, contextSize,
 				a.refuseInsufficientMemory(ctx, isvc, fit.message+kvNotCountedNote(estimate, contextSize), fit.logKV...)
 		}
+		preempted := make(map[string]bool, len(victims))
+		for _, v := range victims {
+			preempted[v.key] = true
+		}
+		admittedFit = a.fitAdmissionWithoutLocked(func(k string) bool { return k == key || preempted[k] }, b, estimate)
 	}
 	a.reservedMemory[key] = memoryReservation{bytes: estimate.TotalBytes, hostWide: b.hostWide}
 	a.updateCommittedMetricLocked()
@@ -2933,8 +2941,9 @@ func (a *MetalAgent) checkMemoryAdmission(
 		"estimate", formatMemory(b.budget.EstimateBytes),
 		"kvCache", kvCacheLogValue(estimate),
 		"budget", formatMemory(b.budget.BudgetBytes),
-		"headroom", formatMemory(b.budget.HeadroomBytes),
-		"committed", formatMemory(fit.committed),
+		"sharedBudget", formatMemory(admittedFit.sharedBudget),
+		"committed", formatMemory(admittedFit.committed),
+		"freeAfterAdmission", formatMemory(admittedFit.freeAfterAdmissionBytes),
 		"source", b.resolved.Source,
 	)
 
@@ -3256,7 +3265,7 @@ func (a *MetalAgent) estimateModelMemory(
 			RecurrentStateBytes: recurrentState,
 		})
 	estimate.ContextCheckpointBytes = shape.contextCheckpointBytes(cacheTypeK, cacheTypeV)
-	if notCounted != "" && contextSize > defaultContextSize {
+	if notCounted != "" {
 		estimate.KVCacheNotCounted = notCounted
 		if a.ggufShapes.warnOnce(model.Namespace + "/" + model.Name + ": " + notCounted) {
 			a.logger.Warnw("memory estimate does not count the KV cache: no attention shape for the model",

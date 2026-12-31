@@ -116,17 +116,14 @@ type MemoryEstimate struct {
 	VMRootFilesystemBytes uint64
 
 	// KVCacheNotCounted, when set, says why TotalBytes holds no KV-cache
-	// term although the service asks for more than the default context:
-	// the attention shape was in neither the Model status nor a GGUF
+	// term: the attention shape was in neither the Model status nor a GGUF
 	// header the agent could read, so the estimate is the file-size
 	// heuristic. Admission messages carry it.
 	KVCacheNotCounted string
 }
 
 // defaultContextSize is the --ctx-size the agent passes when the
-// InferenceService sets no contextSize. Its KV cache is small enough for
-// the file-size heuristic's 20% margin, so a missing attention shape is
-// only reported above it.
+// InferenceService sets no contextSize.
 const defaultContextSize = 2048
 
 // MemoryBudget is the result of a memory budget check.
@@ -135,7 +132,6 @@ type MemoryBudget struct {
 	TotalBytes    uint64
 	BudgetBytes   uint64
 	EstimateBytes uint64
-	HeadroomBytes uint64
 }
 
 // engineOverheadBytes is the fixed 512 MiB an estimate adds for an engine's
@@ -454,17 +450,11 @@ func CheckMemoryBudget(provider MemoryProvider, estimate MemoryEstimate, fractio
 	budget := uint64(float64(total) * fraction)
 	fits := estimate.TotalBytes <= budget
 
-	var headroom uint64
-	if fits {
-		headroom = budget - estimate.TotalBytes
-	}
-
 	return &MemoryBudget{
 		Fits:          fits,
 		TotalBytes:    total,
 		BudgetBytes:   budget,
 		EstimateBytes: estimate.TotalBytes,
-		HeadroomBytes: headroom,
 	}, nil
 }
 
@@ -665,16 +655,10 @@ func ResolveMemoryBudget(hardware *inferencev1alpha1.HardwareSpec, agentFraction
 func CheckMemoryBudgetAbsolute(budgetBytes uint64, estimate MemoryEstimate) *MemoryBudget {
 	fits := estimate.TotalBytes <= budgetBytes
 
-	var headroom uint64
-	if fits {
-		headroom = budgetBytes - estimate.TotalBytes
-	}
-
 	return &MemoryBudget{
 		Fits:          fits,
 		TotalBytes:    0, // not applicable for absolute budgets
 		BudgetBytes:   budgetBytes,
 		EstimateBytes: estimate.TotalBytes,
-		HeadroomBytes: headroom,
 	}
 }

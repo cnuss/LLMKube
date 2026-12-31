@@ -1595,12 +1595,16 @@ With no shape (an MLX model directory, whose `config.json` the agent
 does not read; a file that is not a GGUF; or the first start of a
 download the controller could not read, before the file is on the Mac)
 the estimate is the file size plus 20% and 512 MiB, with no KV-cache
-term at any `contextSize`. Above the default 2048-token context the
-agent logs that once per model, and an `InsufficientMemory` message
-then ends with `the KV cache for --ctx-size N is not counted
-(<reason>)`, so the figure is a lower bound. An MLX model with a long
-context is therefore admitted against less memory than it will use;
-leave room for its KV cache in `--memory-fraction`.
+term at any `contextSize`. The agent logs that once per model, at any
+`contextSize`, and an `InsufficientMemory` message then ends with `the
+KV cache for --ctx-size N is not counted (<reason>)`, so the figure is a
+lower bound. A llama.cpp start admitted that way (native or
+`executor: vz`) is admitted again once the download lands and before the
+engine starts, with the KV cache sized from the downloaded file's
+header; a start that no longer fits is refused with
+`InsufficientMemory` and the engine is not started. An MLX model with a
+long context is admitted against less memory than it will use; leave
+room for its KV cache in `--memory-fraction`.
 
 A header also gives the model's layer layout, and the controller records
 it on `status.gguf` (`kvHeadLayers`, `recurrentStatePerSeq`) from the
