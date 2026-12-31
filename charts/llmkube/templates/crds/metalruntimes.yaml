@@ -116,6 +116,23 @@ spec:
                 required:
                 - port
                 type: object
+              devices:
+                description: |-
+                  Devices are the CDI (Container Device Interface) devices the engine's
+                  container gets under spec.executor podman, each a fully qualified CDI
+                  name, vendor/class=device, for example vendor.example/accelerator=0. The
+                  host's CDI spec, in /etc/cdi or /run/cdi, says what a device brings into
+                  the container: device nodes, host libraries and environment. A device
+                  the host's CDI specs do not define refuses the start with
+                  DeviceNotAvailable. The native executor ignores devices: a host process
+                  opens the host's devices itself.
+                items:
+                  maxLength: 253
+                  pattern: ^[A-Za-z]([A-Za-z0-9_.-]*[A-Za-z0-9])?/[A-Za-z]([A-Za-z0-9_.-]*[A-Za-z0-9])?=[A-Za-z0-9]([A-Za-z0-9_.:-]*[A-Za-z0-9])?$
+                  type: string
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: set
               env:
                 additionalProperties:
                   type: string
@@ -130,14 +147,16 @@ spec:
                   runs under. A service whose spec.executor (native when unset) is not
                   listed is refused with ExecutorNotSupportedByRuntime. Unset leaves the
                   choice to the agent, which runs a MetalRuntime service with executor
-                  native only and refuses vz with ExecutorNotAvailable; listing vz does
-                  not change that until the agent runs MetalRuntimes in a VM.
+                  native or, on a Linux host, podman, and refuses vz with
+                  ExecutorNotAvailable; listing vz does not change that until the agent
+                  runs MetalRuntimes in a VM.
                 items:
                   enum:
                   - native
                   - vz
+                  - podman
                   type: string
-                maxItems: 2
+                maxItems: 3
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
@@ -844,6 +863,54 @@ spec:
                 maximum: 3600
                 minimum: 1
                 type: integer
+              volumes:
+                description: |-
+                  Volumes are host directories mounted into the engine's container under
+                  spec.executor podman, for state the engine keeps across restarts. A
+                  hostPath must resolve, symlinks followed, inside one of the agent's
+                  --allowed-volume-roots, or the start is refused with VolumeNotAllowed.
+                  The native executor ignores volumes: a host process reaches the
+                  host's directories itself.
+                items:
+                  description: |-
+                    MetalRuntimeVolume is a host directory mounted into an engine's
+                    container.
+                  properties:
+                    containerPath:
+                      description: |-
+                        ContainerPath is where the directory is mounted in the container:
+                        absolute, with no comma, and not /models or under it, where the agent
+                        mounts the model.
+                      maxLength: 4096
+                      minLength: 2
+                      pattern: ^/[^,]+$
+                      type: string
+                    hostPath:
+                      description: 'HostPath is the directory on the host: absolute,
+                        with no comma.'
+                      maxLength: 4096
+                      minLength: 1
+                      pattern: ^/[^,]*$
+                      type: string
+                    readOnly:
+                      description: ReadOnly mounts the directory read-only.
+                      type: boolean
+                  required:
+                  - containerPath
+                  - hostPath
+                  type: object
+                  x-kubernetes-validations:
+                  - message: 'hostPath and containerPath must be canonical: no ''.''
+                      or ''..'' segment'
+                    rule: '!self.hostPath.matches(''(^|/)[.][.]?(/|$)'') && !self.containerPath.matches(''(^|/)[.][.]?(/|$)'')'
+                  - message: containerPath must not be /models or under it, where
+                      the agent mounts the model
+                    rule: self.containerPath != '/models' && !self.containerPath.startsWith('/models/')
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - containerPath
+                x-kubernetes-list-type: map
             required:
             - memory
             type: object

@@ -723,7 +723,12 @@ type InferenceServiceSpec struct {
 	// hardware.accelerator: metal and macOS 27 on Apple silicon, and serves
 	// runtime llamacpp only. Experimental: the metal-agent runs it only when
 	// started with --enable-experimental-vz.
-	// +kubebuilder:validation:Enum=native;vz
+	// "podman": on a Linux metal-agent host, the agent runs spec.image as a
+	// rootless podman container on the host's network, with the model's
+	// directory mounted read-only at /models and its MetalRuntime's devices
+	// and volumes added. It serves a runtime that names a MetalRuntime only;
+	// the agent finds podman on its $PATH, or at --podman-bin.
+	// +kubebuilder:validation:Enum=native;vz;podman
 	// +kubebuilder:default=native
 	// +optional
 	Executor string `json:"executor,omitempty"`
@@ -788,8 +793,9 @@ type InferenceServiceSpec struct {
 	// For generic runtime, this field is required.
 	// On a metal-agent host with spec.executor native, only a runtime that
 	// names a MetalRuntime reads it: the host runs the image's entry for its OS
-	// and architecture as a host process (see MetalRuntimeSpec). The built-in
-	// runtimes ignore it there.
+	// and architecture as a host process (see MetalRuntimeSpec), or with
+	// spec.executor podman as a container. The built-in runtimes ignore it
+	// there.
 	// +optional
 	Image string `json:"image,omitempty"`
 

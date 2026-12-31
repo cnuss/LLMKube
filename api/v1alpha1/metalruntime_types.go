@@ -33,14 +33,19 @@ import (
 // entry of that OCI image for the host's OS and architecture: the agent pulls
 // it, unpacks its filesystem on the host and runs its entrypoint as a host
 // process, with args appended (or the image's Cmd when args is empty), in
-// place of binary. A MetalRuntime that sets neither binary nor daemon serves
+// place of binary. With spec.executor podman, on a Linux host, the agent runs
+// the same image entry as a rootless podman container on the host's network,
+// with the model's directory mounted read-only at /models, devices and
+// volumes added. A MetalRuntime that sets neither binary nor daemon serves
 // only InferenceServices that set spec.image.
 //
 // The argument template takes these placeholders, each replaced by the value
 // for the InferenceService: {modelPath}, {modelDir}, {port}, {bindHost},
 // {contextSize}, {servedModel}, {memoryMiB}, {name} and {namespace}.
 // {modelPath} is the model's file (files[0] of a staged spec.files set) and
-// {modelDir} the directory holding its files (the staged directory of a set).
+// {modelDir} the directory holding its files (the staged directory of a set);
+// in args and extraArgs under spec.executor podman both are paths inside the
+// container, under /models.
 // An exec lifecycle handler takes the same ones but {bindHost}; an exec probe
 // takes {port}, {servedModel}, {modelPath}, {name} and {namespace}.
 // +kubebuilder:validation:XValidation:rule="!(has(self.binary) && has(self.daemon))",message="set at most one of binary and daemon; with neither, each InferenceService's spec.image is the engine"
@@ -75,14 +80,42 @@ type MetalRuntimeSpec struct {
 	// runs under. A service whose spec.executor (native when unset) is not
 	// listed is refused with ExecutorNotSupportedByRuntime. Unset leaves the
 	// choice to the agent, which runs a MetalRuntime service with executor
-	// native only and refuses vz with ExecutorNotAvailable; listing vz does
-	// not change that until the agent runs MetalRuntimes in a VM.
+	// native or, on a Linux host, podman, and refuses vz with
+	// ExecutorNotAvailable; listing vz does not change that until the agent
+	// runs MetalRuntimes in a VM.
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=2
-	// +kubebuilder:validation:items:Enum=native;vz
+	// +kubebuilder:validation:MaxItems=3
+	// +kubebuilder:validation:items:Enum=native;vz;podman
 	// +listType=set
 	// +optional
 	Executors []string `json:"executors,omitempty"`
+
+	// Devices are the CDI (Container Device Interface) devices the engine's
+	// container gets under spec.executor podman, each a fully qualified CDI
+	// name, vendor/class=device, for example vendor.example/accelerator=0. The
+	// host's CDI spec, in /etc/cdi or /run/cdi, says what a device brings into
+	// the container: device nodes, host libraries and environment. A device
+	// the host's CDI specs do not define refuses the start with
+	// DeviceNotAvailable. The native executor ignores devices: a host process
+	// opens the host's devices itself.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z]([A-Za-z0-9_.-]*[A-Za-z0-9])?/[A-Za-z]([A-Za-z0-9_.-]*[A-Za-z0-9])?=[A-Za-z0-9]([A-Za-z0-9_.:-]*[A-Za-z0-9])?$`
+	// +listType=set
+	// +optional
+	Devices []string `json:"devices,omitempty"`
+
+	// Volumes are host directories mounted into the engine's container under
+	// spec.executor podman, for state the engine keeps across restarts. A
+	// hostPath must resolve, symlinks followed, inside one of the agent's
+	// --allowed-volume-roots, or the start is refused with VolumeNotAllowed.
+	// The native executor ignores volumes: a host process reaches the
+	// host's directories itself.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=containerPath
+	// +optional
+	Volumes []MetalRuntimeVolume `json:"volumes,omitempty"`
 
 	// Daemon is a server the operator runs, which serves every model loaded
 	// into it. The agent starts no process for it: lifecycle.postStart loads
@@ -192,6 +225,32 @@ type MetalRuntimeRoute struct {
 	// +kubebuilder:validation:Pattern=`^(/[A-Za-z0-9._~-]+)+$`
 	// +required
 	Path string `json:"path"`
+}
+
+// MetalRuntimeVolume is a host directory mounted into an engine's
+// container.
+// +kubebuilder:validation:XValidation:rule="!self.hostPath.matches('(^|/)[.][.]?(/|$)') && !self.containerPath.matches('(^|/)[.][.]?(/|$)')",message="hostPath and containerPath must be canonical: no '.' or '..' segment"
+// +kubebuilder:validation:XValidation:rule="self.containerPath != '/models' && !self.containerPath.startsWith('/models/')",message="containerPath must not be /models or under it, where the agent mounts the model"
+type MetalRuntimeVolume struct {
+	// HostPath is the directory on the host: absolute, with no comma.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=4096
+	// +kubebuilder:validation:Pattern=`^/[^,]*$`
+	// +required
+	HostPath string `json:"hostPath"`
+
+	// ContainerPath is where the directory is mounted in the container:
+	// absolute, with no comma, and not /models or under it, where the agent
+	// mounts the model.
+	// +kubebuilder:validation:MinLength=2
+	// +kubebuilder:validation:MaxLength=4096
+	// +kubebuilder:validation:Pattern=`^/[^,]+$`
+	// +required
+	ContainerPath string `json:"containerPath"`
+
+	// ReadOnly mounts the directory read-only.
+	// +optional
+	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 // MetalRuntimeMemory is the memory charge of a MetalRuntime per

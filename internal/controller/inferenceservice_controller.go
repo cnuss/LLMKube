@@ -1341,7 +1341,7 @@ func (r *InferenceServiceReconciler) reconcileDeployment(ctx context.Context, is
 		return nil, replicaCounts{}, nil, &result, updateErr
 	}
 	if err := validateExecutorPlacement(isvc, model); err != nil {
-		log.Info("Rejecting InferenceService with spec.executor vz off Metal", "reason", err.Error())
+		log.Info("Rejecting InferenceService with a metal-agent-only spec.executor off Metal", "reason", err.Error())
 		result, updateErr := r.updateStatusWithSchedulingInfo(ctx, isvc, PhaseFailed, modelReady, 0, isvc.Status.Replicas, desiredReplicas, "", fmt.Sprintf("Invalid executor: %v", err), nil)
 		return nil, replicaCounts{}, nil, &result, updateErr
 	}

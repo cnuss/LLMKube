@@ -111,6 +111,47 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
 	})
 
+	It("admits podman, CDI devices and volumes", func() {
+		spec := binarySpec()
+		spec.Executors = []string{inferencev1alpha1.ExecutorPodman}
+		spec.Devices = []string{"vendor.example/accelerator=0", "vendor.example/accelerator=all"}
+		spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
+			{HostPath: "/srv/engine/state", ContainerPath: "/var/lib/engine"},
+			{HostPath: "/srv/engine/config", ContainerPath: "/etc/engine", ReadOnly: true},
+		}
+		mr := newMetalRuntime("with-podman", spec)
+		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+		Expect(mr.Spec.Devices).To(HaveLen(2))
+		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
+	for _, device := range []string{"accelerator=0", "vendor.example/accelerator", "vendor.example/=0",
+		"vendor.example/accelerator=-0", "/vendor/accelerator=0"} {
+		It("rejects the CDI device name "+device, func() {
+			spec := binarySpec()
+			spec.Devices = []string{device}
+			err := k8sClient.Create(ctx, newMetalRuntime("bad-device", spec))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.devices"))
+		})
+	}
+
+	for _, volume := range []inferencev1alpha1.MetalRuntimeVolume{
+		{HostPath: "relative/dir", ContainerPath: "/data"},
+		{HostPath: "/srv/a,b", ContainerPath: "/data"},
+		{HostPath: "/srv/../etc", ContainerPath: "/data"},
+		{HostPath: "/srv/data", ContainerPath: "/models"},
+		{HostPath: "/srv/data", ContainerPath: "/models/extra"},
+	} {
+		It("rejects the volume "+volume.HostPath+" at "+volume.ContainerPath, func() {
+			spec := binarySpec()
+			spec.Volumes = []inferencev1alpha1.MetalRuntimeVolume{volume}
+			err := k8sClient.Create(ctx, newMetalRuntime("bad-volume", spec))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spec.volumes"))
+		})
+	}
+
 	// The typed client omits an empty list, so it is sent as JSON.
 	It("rejects an empty executor list", func() {
 		mr := &unstructured.Unstructured{Object: map[string]any{
