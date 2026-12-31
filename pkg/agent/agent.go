@@ -1153,6 +1153,7 @@ func (a *MetalAgent) Start(ctx context.Context) error {
 
 	// Act on the exit of an adopted engine at once, as for a child (#2405).
 	a.watchAdoptedExits(ctx)
+	a.watchAdoptedContainers(ctx)
 	a.probeAdoptedMetalRuntimes(ctx)
 
 	// Report the model store's used and free bytes (#2409).
