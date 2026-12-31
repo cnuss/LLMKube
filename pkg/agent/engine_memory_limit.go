@@ -80,13 +80,13 @@ type engineMemoryLimitCandidate struct {
 
 // engineMemoryLimitCandidatesLocked returns the tracked engines the limit
 // applies to, by key, and logs once per engine one it skips for having no
-// charge. It skips the shared oMLX and Ollama daemons, whose footprint is not
-// one model's, services that opted out, and adopted engines whose charge has
+// charge. It skips models in a shared daemon (engineInSharedDaemon), whose
+// footprint is not one model's, services that opted out, and adopted engines whose charge has
 // not been re-estimated yet. The caller must hold a.mu.
 func (a *MetalAgent) engineMemoryLimitCandidatesLocked() map[string]engineMemoryLimitCandidate {
 	candidates := map[string]engineMemoryLimitCandidate{}
 	for key, p := range a.processes {
-		if p.ModelID != "" || runsOutsideAgentCgroup(p.Runtime) {
+		if engineInSharedDaemon(p) {
 			continue
 		}
 		factor := a.config.EngineMemoryLimit.Factor
