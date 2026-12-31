@@ -135,6 +135,10 @@ The Metal agent serves `AgentRegistry` at `GET /metrics` ([`pkg/agent/health.go`
 | `llmkube_metal_agent_process_rss_bytes` | gauge | `name` | Memory footprint per managed process in bytes: phys_footprint on macOS, GPU memory included, and resident set size on Linux. |
 | `llmkube_metal_agent_system_memory_available_bytes` | gauge |  | Available system memory in bytes. |
 | `llmkube_metal_agent_system_memory_wired_bytes` | gauge |  | Wired (non-pageable) system memory in bytes. |
+| `llmkube_metal_agent_vm_guest_balloon_bytes` | gauge | `name`, `namespace` | Guest memory a spec.executor vz engine's memory balloon holds for the host, in bytes. |
+| `llmkube_metal_agent_vm_guest_engine_rss_bytes` | gauge | `name`, `namespace` | A spec.executor vz engine process's resident set size inside its guest, in bytes. |
+| `llmkube_metal_agent_vm_guest_memory_available_bytes` | gauge | `name`, `namespace` | A spec.executor vz engine's available guest memory (MemAvailable), in bytes. |
+| `llmkube_metal_agent_vm_guest_memory_total_bytes` | gauge | `name`, `namespace` | A spec.executor vz engine's guest memory as its kernel reports it (MemTotal), in bytes. |
 | `llmkube_metal_agent_watch_consecutive_failures` | gauge |  | Current count of consecutive Kubernetes list failures from the InferenceService watcher. Resets to 0 on a successful poll. At the configured threshold the API counts as unreachable (llmkube_metal_agent_api_unreachable); the agent keeps running. |
 | `llmkube_metal_agent_watch_model_lookup_failing_services` | gauge |  | Number of InferenceServices whose referenced Model lookup is currently failing with an error other than NotFound. The agent keeps each such service in its previous state until a lookup succeeds. |
 
