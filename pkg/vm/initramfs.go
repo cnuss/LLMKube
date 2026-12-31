@@ -45,7 +45,7 @@ import (
 // initramfsPath is the cached initramfs for imageDigest with the added
 // files whose initramfsFilesDigest is addedFilesDigest.
 func initramfsPath(imageStore string, imageDigest v1.Hash, addedFilesDigest string) string {
-	return filepath.Join(imageStore, "initramfs", imageDigest.Hex+"-"+addedFilesDigest[:16]+".cpio")
+	return filepath.Join(initramfsCacheDir(imageStore), imageDigest.Hex+"-"+addedFilesDigest[:16]+".cpio")
 }
 
 // guestInitFile is the guest init at guestrun.InitPath.

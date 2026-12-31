@@ -128,6 +128,7 @@ func resolveEngineImage(ctx context.Context, imageStore, reference, ociLayout st
 	}
 	if err := RecordResolvedImage(imageStore, reference, ResolvedImage{
 		Digest: digest.String(), Config: configFile.Config, InitramfsBytes: initramfsInfo.Size(),
+		Initramfs: initramfs,
 	}); err != nil {
 		return nil, err
 	}
@@ -210,6 +211,12 @@ func cachedEngineImage(imageStore, reference string, additionsFor guestAdditions
 	initramfs := initramfsPath(imageStore, digest, initramfsFilesDigest(additions.Files))
 	if _, err := os.Stat(initramfs); err != nil {
 		return nil, err
+	}
+	if record.Initramfs != initramfs {
+		record.Initramfs = initramfs
+		if err := RecordResolvedImage(imageStore, reference, record); err != nil {
+			return nil, err
+		}
 	}
 	return &engineImage{Digest: digest, Config: record.Config, Additions: additions, Initramfs: initramfs}, nil
 }

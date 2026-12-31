@@ -35,11 +35,20 @@ type ResolvedImage struct {
 	// the guest's memory holds (guestMemoryMiB); 0 in a record older than
 	// it.
 	InitramfsBytes int64 `json:"initramfsBytes,omitempty"`
+	// Initramfs is the path of that root filesystem in the image store; ""
+	// in a record older than it.
+	Initramfs string `json:"initramfs,omitempty"`
+}
+
+// resolvedImageRecordsDir holds one ResolvedImage record per image
+// reference.
+func resolvedImageRecordsDir(imageStore string) string {
+	return filepath.Join(imageStore, "references")
 }
 
 func resolvedImageRecordPath(imageStore, reference string) string {
 	sum := sha256.Sum256([]byte(reference))
-	return filepath.Join(imageStore, "references", hex.EncodeToString(sum[:])+".json")
+	return filepath.Join(resolvedImageRecordsDir(imageStore), hex.EncodeToString(sum[:])+".json")
 }
 
 // RecordResolvedImage records what reference resolved to in imageStore.

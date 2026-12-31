@@ -21,9 +21,11 @@ package vm
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
@@ -31,6 +33,7 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 
@@ -203,6 +206,50 @@ func TestEnsureInitramfsCachesByImageAndAddedFiles(t *testing.T) {
 	entries, err := os.ReadDir(path.Dir(first))
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("initramfs dir holds %d entries (%v), want 3 and no temporary files", len(entries), err)
+	}
+}
+
+func TestResolveEngineImageRecordsTheInitramfs(t *testing.T) {
+	layer := testLayer(t, tarMember{header: tar.Header{Name: "a", Typeflag: tar.TypeReg}, body: "a"})
+	img, err := mutate.AppendLayers(empty.Image, layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ociLayout := filepath.Join(t.TempDir(), "layout")
+	imageLayout, err := layout.Write(ociLayout, empty.Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imageLayout.AppendImage(img); err != nil {
+		t.Fatal(err)
+	}
+	store := t.TempDir()
+	const reference = "example.com/engine:1"
+	additionsFor := func(init string) guestAdditionsForImage {
+		return func(v1.Config) (guestAdditions, error) {
+			return guestAdditions{Files: []initramfsFile{guestInitFile([]byte(init))}}, nil
+		}
+	}
+
+	pulled, err := resolveEngineImage(context.Background(), store, reference, ociLayout, additionsFor("init-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record, ok := LastResolvedImage(store, reference); !ok || record.Initramfs != pulled.Initramfs {
+		t.Errorf("record after a pull = %+v, %v; want initramfs %q", record, ok, pulled.Initramfs)
+	}
+
+	newBuildInitramfs, err := ensureInitramfs(store, img, []initramfsFile{guestInitFile([]byte("init-2"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreachableLayout := filepath.Join(t.TempDir(), "missing")
+	cached, err := resolveEngineImage(context.Background(), store, reference, unreachableLayout, additionsFor("init-2"))
+	if err != nil || cached.Initramfs != newBuildInitramfs {
+		t.Fatalf("cached resolve = %+v, %v; want initramfs %q", cached, err, newBuildInitramfs)
+	}
+	if record, ok := LastResolvedImage(store, reference); !ok || record.Initramfs != newBuildInitramfs {
+		t.Errorf("record after a cached resolve = %+v, %v; want initramfs %q", record, ok, newBuildInitramfs)
 	}
 }
 
