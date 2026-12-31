@@ -841,6 +841,7 @@ func (r *InferenceServiceReconciler) constructDeploymentForCache(
 					PriorityClassName:             r.resolvePriorityClassName(isvc),
 					RuntimeClassName:              isvc.Spec.RuntimeClassName,
 					SchedulerName:                 isvc.Spec.SchedulerName,
+					ServiceAccountName:            isvc.Spec.ServiceAccountName,
 					TerminationGracePeriodSeconds: isvc.Spec.TerminationGracePeriodSeconds,
 					ImagePullSecrets:              isvc.Spec.ImagePullSecrets,
 					EnableServiceLinks:            resolveEnableServiceLinks(backend),

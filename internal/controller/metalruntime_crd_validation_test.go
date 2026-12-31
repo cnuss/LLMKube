@@ -298,12 +298,69 @@ var _ = Describe("MetalRuntime CRD validation", func() {
 		})
 	}
 
+	It("admits a serviceAccountToken and defaults its expirationSeconds to the kubelet's 3600", func() {
+		spec := binarySpec()
+		spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "code.nuss.io"}
+		mr := newMetalRuntime("with-token", spec)
+		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+		Expect(mr.Spec.ServiceAccountToken.ExpirationSeconds).NotTo(BeNil())
+		Expect(*mr.Spec.ServiceAccountToken.ExpirationSeconds).To(Equal(int64(3600)))
+		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
+	It("admits a serviceAccountToken of the 600-second minimum", func() {
+		spec := binarySpec()
+		minimum := int64(600)
+		spec.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "code.nuss.io",
+			ExpirationSeconds: &minimum}
+		mr := newMetalRuntime("token-minimum", spec)
+		Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, mr)).To(Succeed())
+	})
+
 	for _, tc := range []struct {
 		desc   string
 		name   string
 		mutate func(*inferencev1alpha1.MetalRuntimeSpec)
 		want   string
 	}{
+		{"a serviceAccountToken under 600 seconds", "token-short", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			short := int64(599)
+			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a",
+				ExpirationSeconds: &short}
+		}, "spec.serviceAccountToken.expirationSeconds"},
+		{"a serviceAccountToken with no audience", "token-no-audience", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{}
+		}, "spec.serviceAccountToken.audience"},
+		{"a volume at the token's directory", "token-volume", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
+			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
+				{HostPath: "/srv/engine", ContainerPath: "/run/llmkube/serviceaccount"}}
+		}, "where the agent mounts the serviceAccountToken"},
+		{"a volume under the token's directory", "token-volume-under", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
+			s.Volumes = []inferencev1alpha1.MetalRuntimeVolume{
+				{HostPath: "/srv/engine", ContainerPath: "/run/llmkube/serviceaccount/token"}}
+		}, "where the agent mounts the serviceAccountToken"},
+	} {
+		It("rejects "+tc.desc, func() {
+			spec := binarySpec()
+			tc.mutate(&spec)
+			err := k8sClient.Create(ctx, newMetalRuntime(tc.name, spec))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(tc.want))
+		})
+	}
+
+	for _, tc := range []struct {
+		desc   string
+		name   string
+		mutate func(*inferencev1alpha1.MetalRuntimeSpec)
+		want   string
+	}{
+		{"a daemon with a serviceAccountToken", "daemon-token", func(s *inferencev1alpha1.MetalRuntimeSpec) {
+			s.ServiceAccountToken = &inferencev1alpha1.MetalRuntimeServiceAccountToken{Audience: "a"}
+		}, "the agent starts no daemon"},
 		{"a daemon without postStart", "daemon-no-poststart", func(s *inferencev1alpha1.MetalRuntimeSpec) {
 			s.Lifecycle.PostStart = nil
 		}, "a daemon needs lifecycle.postStart"},
@@ -386,6 +443,19 @@ var _ = Describe("InferenceService spec.runtime naming a MetalRuntime", func() {
 			Expect(k8sClient.Delete(ctx, isvc)).To(Succeed())
 		})
 	}
+
+	It("admits a serviceAccountName and rejects one that is not a DNS-1123 subdomain", func() {
+		isvc := newRuntimeISvc("rt-sa", "strata")
+		isvc.Spec.ServiceAccountName = "laya"
+		Expect(k8sClient.Create(ctx, isvc)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, isvc)).To(Succeed())
+
+		bad := newRuntimeISvc("rt-sa-bad", "strata")
+		bad.Spec.ServiceAccountName = "Laya_SA"
+		err := k8sClient.Create(ctx, bad)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.serviceAccountName"))
+	})
 
 	It("admits a runtime that names a MetalRuntime", func() {
 		isvc := newRuntimeISvc("rt-strata", "strata")

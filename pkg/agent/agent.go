@@ -419,6 +419,14 @@ type MetalAgent struct {
 	// containerStateDir is the state directory every container this agent
 	// runs is labeled with.
 	containerStateDir string
+	// serviceAccountTokenDir holds the token file of each engine whose
+	// MetalRuntime sets spec.serviceAccountToken
+	// (<stateDir>/serviceaccount-tokens); "" when the state directory is not
+	// resolved. serviceAccountTokenMu orders a renewal's write after the
+	// engine's stop removed the file, so a stopped engine's token is not
+	// written again.
+	serviceAccountTokenDir string
+	serviceAccountTokenMu  sync.Mutex
 	// containerCgroupRoot is the cgroup v2 mount containers' memory is read
 	// under; empty means defaultCgroupRoot.
 	containerCgroupRoot string
@@ -856,43 +864,49 @@ func NewMetalAgent(config MetalAgentConfig) *MetalAgent {
 		logger.Infow("engine records directory", "stateDir", stateDir, "engineRecords", records.Dir())
 	}
 
+	serviceAccountTokenDir := ""
+	if stateDirErr == nil {
+		serviceAccountTokenDir = filepath.Join(stateDir, serviceAccountTokenDirName)
+	}
+
 	return &MetalAgent{
-		config:              config,
-		engineRecords:       records,
-		downloadRecords:     newDownloadRecords(config.ModelStorePath, config.APIServerHost, logger),
-		inspect:             inspect,
-		healthChecker:       NewDefaultProcessHealthChecker(5 * time.Second),
-		hailoDaemon:         probeHailoDaemon,
-		executors:           make(map[string]ProcessExecutor),
-		processes:           make(map[string]*ManagedProcess),
-		vmGuestMemory:       make(map[string]*vmGuestMemoryState),
-		logger:              logger.With("component", "metal-agent"),
-		memoryProvider:      provider,
-		roots:               roots,
-		home:                home,
-		memoryFraction:      fraction,
-		memoryCheckWarnOnly: warnOnly,
-		downloadAllow:       safehttp.ParseAllowlist(config.AllowedDownloadHosts),
-		pressureBlocked:     make(map[string]evictedService),
-		pressureRestarting:  make(map[string]evictedService),
-		restartSettleTime:   defaultEvictedRestartSettle,
-		evictionBackoff:     make(map[string]*evictionBackoff),
-		pressureObserved:    make(map[string]MemoryPressureLevel),
-		starting:            make(map[string]bool),
-		reservedMemory:      make(map[string]memoryReservation),
-		restarts:            make(map[string]*restartBackoff),
-		restartWake:         make(chan struct{}, 1),
-		heartbeatWake:       make(chan struct{}, 1),
-		now:                 time.Now,
-		relayRegisteredAt:   make(map[string]time.Time),
-		relayNotAdoptedSent: make(map[string]bool),
-		digestMismatches:    newDigestMismatchMemo(),
-		binaryRules:         newBinaryRules(goruntime.GOOS, config.AllowedBinaryRoots),
-		vzPreflightProbes:   vz.HostPreflightProbes(),
-		guestKernel:         vz.GuestKernel,
-		apirPayload:         vz.EmbeddedAPIRPayload,
-		vmCommand:           agentExecutable,
-		keepAwake:           keepAwake{mode: keepAwakeMode, assertion: newPowerAssertion()},
+		config:                 config,
+		serviceAccountTokenDir: serviceAccountTokenDir,
+		engineRecords:          records,
+		downloadRecords:        newDownloadRecords(config.ModelStorePath, config.APIServerHost, logger),
+		inspect:                inspect,
+		healthChecker:          NewDefaultProcessHealthChecker(5 * time.Second),
+		hailoDaemon:            probeHailoDaemon,
+		executors:              make(map[string]ProcessExecutor),
+		processes:              make(map[string]*ManagedProcess),
+		vmGuestMemory:          make(map[string]*vmGuestMemoryState),
+		logger:                 logger.With("component", "metal-agent"),
+		memoryProvider:         provider,
+		roots:                  roots,
+		home:                   home,
+		memoryFraction:         fraction,
+		memoryCheckWarnOnly:    warnOnly,
+		downloadAllow:          safehttp.ParseAllowlist(config.AllowedDownloadHosts),
+		pressureBlocked:        make(map[string]evictedService),
+		pressureRestarting:     make(map[string]evictedService),
+		restartSettleTime:      defaultEvictedRestartSettle,
+		evictionBackoff:        make(map[string]*evictionBackoff),
+		pressureObserved:       make(map[string]MemoryPressureLevel),
+		starting:               make(map[string]bool),
+		reservedMemory:         make(map[string]memoryReservation),
+		restarts:               make(map[string]*restartBackoff),
+		restartWake:            make(chan struct{}, 1),
+		heartbeatWake:          make(chan struct{}, 1),
+		now:                    time.Now,
+		relayRegisteredAt:      make(map[string]time.Time),
+		relayNotAdoptedSent:    make(map[string]bool),
+		digestMismatches:       newDigestMismatchMemo(),
+		binaryRules:            newBinaryRules(goruntime.GOOS, config.AllowedBinaryRoots),
+		vzPreflightProbes:      vz.HostPreflightProbes(),
+		guestKernel:            vz.GuestKernel,
+		apirPayload:            vz.EmbeddedAPIRPayload,
+		vmCommand:              agentExecutable,
+		keepAwake:              keepAwake{mode: keepAwakeMode, assertion: newPowerAssertion()},
 	}
 }
 
@@ -1167,6 +1181,7 @@ func (a *MetalAgent) Start(ctx context.Context) error {
 	a.watchAdoptedExits(ctx)
 	a.watchAdoptedContainers(ctx)
 	a.probeAdoptedMetalRuntimes(ctx)
+	a.renewAdoptedServiceAccountTokens(ctx)
 
 	// Report the model store's used and free bytes (#2409).
 	go a.watchModelStore(ctx)
@@ -1780,7 +1795,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 
 	// Refuse a runtime with no executor before fetchModelThenStopStale, which
 	// stops the running engine of a changed spec.
-	exec, metalRuntime, metalRuntimeProbes, err := a.runtimeExecutor(ctx, isvc, key, exists, runtime)
+	exec, metalRuntimeStart, err := a.runtimeExecutor(ctx, isvc, key, exists, runtime)
 	if err != nil {
 		return err
 	}
@@ -1915,10 +1930,11 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	if limits, ok := a.nativePromptMemoryLimits(isvc, admittedEstimate); ok {
 		cfg.PromptMemory = &limits
 	}
-	cfg.MetalRuntime = metalRuntime
-	cfg.MetalRuntimeProbes = metalRuntimeProbes
-	cfg.EngineImage = metalRuntimeEngineImage(isvc, metalRuntime)
-	cfg.ServedModelName = metalRuntimeServedModelName(metalRuntime, model, cfg.ServedModelName)
+	cfg.MetalRuntime = metalRuntimeStart.runtime()
+	cfg.MetalRuntimeProbes = metalRuntimeStart.probes()
+	cfg.ServiceAccountToken = metalRuntimeStart.serviceAccountToken()
+	cfg.EngineImage = metalRuntimeEngineImage(isvc, cfg.MetalRuntime)
+	cfg.ServedModelName = metalRuntimeServedModelName(cfg.MetalRuntime, model, cfg.ServedModelName)
 	cfg.VMEngine = vmEngine
 	cfg.Executor = serviceExecutor(isvc)
 	cfg.SpecHash = desiredHash
@@ -1980,6 +1996,7 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 	processHealthy.WithLabelValues(isvc.Name, isvc.Namespace).Set(1)
 	a.watchEngineExit(ctx, key, process)
 	go a.runMetalRuntimeProbes(ctx, key, process)
+	go a.renewServiceAccountToken(ctx, key, process)
 
 	if err := a.completeEngineRecord(ctx, key, process); err != nil {
 		return err
@@ -2024,41 +2041,40 @@ func (a *MetalAgent) reconcileProcess(ctx context.Context, isvc *inferencev1alph
 // RuntimeNotAvailable when there is none, and with
 // ExecutorNotSupportedByRuntime when runtime's MetalRuntime does not list the
 // service's spec.executor. A runtime that names a MetalRuntime
-// also returns the MetalRuntime, resolved on this host, and the probes it
-// starts under (metalRuntimeForStart); running is whether an engine for key
-// runs now.
+// also returns what the service starts with (metalRuntimeForStart); running
+// is whether an engine for key runs now.
 func (a *MetalAgent) runtimeExecutor(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, running bool, runtime string,
-) (ProcessExecutor, *resolvedMetalRuntime, *metalRuntimeProbes, error) {
+) (ProcessExecutor, *metalRuntimeStart, error) {
 	if inferencev1alpha1.IsMetalRuntimeName(runtime) {
 		if err := a.refuseUnsupportedExecutor(ctx, isvc); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 	}
 	if isVZExecutor(isvc) {
 		if refusal := a.vzExecutorRefusal(runtime); refusal != "" {
-			return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
+			return nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
 		}
-		return a.vmExecutor, nil, nil, nil
+		return a.vmExecutor, nil, nil
 	}
 	if isPodmanExecutor(isvc) {
 		if refusal := a.podmanExecutorRefusal(runtime); refusal != "" {
-			return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
+			return nil, nil, a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, refusal)
 		}
 	}
 	if inferencev1alpha1.IsMetalRuntimeName(runtime) {
-		rt, probes, err := a.metalRuntimeForStart(ctx, isvc, key, running)
+		start, err := a.metalRuntimeForStart(ctx, isvc, key, running)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
-		return a.metalRuntimeExecutor, rt, probes, nil
+		return a.metalRuntimeExecutor, start, nil
 	}
 	exec, ok := a.executors[runtime]
 	if !ok {
-		return nil, nil, nil, a.refuseStart(ctx, isvc, EventReasonRuntimeNotAvailable,
+		return nil, nil, a.refuseStart(ctx, isvc, EventReasonRuntimeNotAvailable,
 			runtimeNotAvailableMessage(goruntime.GOOS, runtime))
 	}
-	return exec, nil, nil, nil
+	return exec, nil, nil
 }
 
 // errStopFailed marks the part of a deleteProcess error that means the
@@ -2211,6 +2227,7 @@ func (a *MetalAgent) completeEngineRecord(ctx context.Context, key string, proce
 
 // removeEngineRecord drops the record of an engine that has been stopped.
 func (a *MetalAgent) removeEngineRecord(process *ManagedProcess) {
+	a.removeServiceAccountToken(process.Namespace, process.Name)
 	if a.engineRecords == nil {
 		return // an agent assembled without NewMetalAgent (tests) keeps no records
 	}

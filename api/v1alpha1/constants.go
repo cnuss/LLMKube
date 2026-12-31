@@ -417,6 +417,14 @@ const (
 	// run as a host process has no entry for the host's OS and architecture.
 	ReasonImagePlatformNotAvailable string = "ImagePlatformNotAvailable"
 
+	// ReasonServiceAccountTokenNotAvailable is set when the service's
+	// MetalRuntime sets spec.serviceAccountToken and the agent cannot mint
+	// the token: the service sets no spec.serviceAccountName, or the
+	// TokenRequest for it failed (the agent's RBAC forbids it, or the
+	// ServiceAccount does not exist). The message names the ServiceAccount
+	// and its namespace.
+	ReasonServiceAccountTokenNotAvailable string = "ServiceAccountTokenNotAvailable"
+
 	// ReasonStartFailed is set when a start the agent did not refuse failed
 	// anyway: the engine exited while loading, the download failed (a full
 	// disk, say), or the engine did not answer its health check in time. The
@@ -466,6 +474,7 @@ var MetalAgentRefusalReasons = []string{
 	ReasonExecutorNotSupportedByRuntime,
 	ReasonMetalRuntimeNeedsImage,
 	ReasonImagePlatformNotAvailable,
+	ReasonServiceAccountTokenNotAvailable,
 	ReasonStartFailed,
 }
 

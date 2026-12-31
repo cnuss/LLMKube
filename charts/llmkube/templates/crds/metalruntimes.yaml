@@ -138,7 +138,10 @@ spec:
                   type: string
                 description: |-
                   Env is added to the environment the engine, exec lifecycle handlers and
-                  exec probes run with. Values are literal.
+                  exec probes run with. Values are literal but for
+                  {serviceAccountTokenPath}, which is the engine's token file: the path
+                  inside the container for a podman engine's own environment, the host
+                  path for everything else.
                 maxProperties: 64
                 type: object
               executors:
@@ -748,6 +751,42 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: atomic
+              serviceAccountToken:
+                description: |-
+                  ServiceAccountToken is a token for the InferenceService's
+                  spec.serviceAccountName, in the InferenceService's namespace, that the
+                  agent requests through the TokenRequest API for each engine it starts
+                  and keeps current, as the kubelet keeps a Pod's projected
+                  serviceAccountToken volume. The engine reads it from the file
+                  {serviceAccountTokenPath} names, which the agent replaces with a renewed
+                  token once 80% of its lifetime has passed or it is 24 hours old, and
+                  removes when the engine stops: re-read it rather than cache it. A
+                  service with no spec.serviceAccountName, or whose agent may not create
+                  a token for it, is refused with ServiceAccountTokenNotAvailable.
+                properties:
+                  audience:
+                    description: |-
+                      Audience is the token's intended audience: its recipient must find one
+                      of its own identifiers in the token's aud claim and reject the token
+                      otherwise. Required, unlike on a projected volume, where an empty
+                      audience asks for a token for the Kubernetes API server: an engine
+                      outside the cluster names the service it calls.
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  expirationSeconds:
+                    default: 3600
+                    description: |-
+                      ExpirationSeconds is the token's requested lifetime, at least 10
+                      minutes, as for a projected volume; the API server's
+                      --service-account-max-token-expiration may cut it shorter.
+                    format: int64
+                    maximum: 4294967296
+                    minimum: 600
+                    type: integer
+                required:
+                - audience
+                type: object
               startupProbe:
                 description: |-
                   StartupProbe holds back the other probes until it passes, as the
@@ -967,6 +1006,14 @@ spec:
             - message: output is where the agent sends the stdout and stderr of an
                 engine it starts; the agent starts no daemon
               rule: '!has(self.daemon) || !has(self.output)'
+            - message: serviceAccountToken is a token for each engine the agent starts;
+                a daemon serves every model loaded into it, and the agent starts no
+                daemon
+              rule: '!has(self.daemon) || !has(self.serviceAccountToken)'
+            - message: a volume's containerPath must not be /run/llmkube/serviceaccount
+                or under it, where the agent mounts the serviceAccountToken
+              rule: '!has(self.serviceAccountToken) || !has(self.volumes) || self.volumes.all(v,
+                v.containerPath != ''/run/llmkube/serviceaccount'' && !v.containerPath.startsWith(''/run/llmkube/serviceaccount/''))'
         required:
         - spec
         type: object

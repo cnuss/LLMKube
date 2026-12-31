@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"path"
@@ -49,12 +50,16 @@ const (
 	placeholderName        = "name"
 	placeholderNamespace   = "namespace"
 	placeholderMemoryMiB   = "memoryMiB"
+	// placeholderServiceAccountTokenPath is the file holding the token
+	// spec.serviceAccountToken asks for.
+	placeholderServiceAccountTokenPath = "serviceAccountTokenPath"
 )
 
 // argsPlaceholderNames are the placeholders spec.args takes.
 var argsPlaceholderNames = []string{
 	placeholderModelPath, placeholderModelDir, placeholderPort, placeholderBindHost, placeholderContextSize,
 	placeholderServedModel, placeholderName, placeholderNamespace, placeholderMemoryMiB,
+	placeholderServiceAccountTokenPath,
 }
 
 // lifecyclePlaceholderNames are the placeholders an exec lifecycle handler
@@ -243,6 +248,9 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	if err := validateMetalRuntimeVolumes(spec.Volumes); err != nil {
 		return err
 	}
+	if err := validateMetalRuntimeServiceAccountToken(spec); err != nil {
+		return err
+	}
 	for i, route := range spec.Routes {
 		if err := validateMetalRuntimeRoute(route); err != nil {
 			return fmt.Errorf("spec.routes[%d]: %w", i, err)
@@ -359,6 +367,46 @@ func validateMetalRuntimeVolumes(volumes []inferencev1alpha1.MetalRuntimeVolume)
 	return nil
 }
 
+// validateMetalRuntimeServiceAccountToken refuses a spec.serviceAccountToken
+// the CRD would, one on a daemon, and a {serviceAccountTokenPath} in
+// spec.args or spec.env with no spec.serviceAccountToken.
+func validateMetalRuntimeServiceAccountToken(spec inferencev1alpha1.MetalRuntimeSpec) error {
+	token := spec.ServiceAccountToken
+	if token == nil {
+		if usesServiceAccountTokenPath(spec.Args) || usesServiceAccountTokenPath(slices.Collect(maps.Values(spec.Env))) {
+			return fmt.Errorf("spec.args or spec.env passes {%s} and spec.serviceAccountToken is not set",
+				placeholderServiceAccountTokenPath)
+		}
+		return nil
+	}
+	switch {
+	case spec.Daemon != nil:
+		return errors.New("spec.serviceAccountToken is a token for each engine the agent starts; " +
+			"the agent starts no daemon")
+	case token.Audience == "":
+		return errors.New("spec.serviceAccountToken.audience is empty")
+	case token.ExpirationSeconds != nil && *token.ExpirationSeconds < minimumServiceAccountTokenExpirationSeconds:
+		return fmt.Errorf("spec.serviceAccountToken.expirationSeconds %d is under the minimum of %d",
+			*token.ExpirationSeconds, minimumServiceAccountTokenExpirationSeconds)
+	}
+	for i, v := range spec.Volumes {
+		if v.ContainerPath == containerServiceAccountTokenDir ||
+			strings.HasPrefix(v.ContainerPath, containerServiceAccountTokenDir+"/") {
+			return fmt.Errorf("spec.volumes[%d].containerPath %q must not be %s or under it, where the agent "+
+				"mounts the serviceAccountToken", i, v.ContainerPath, containerServiceAccountTokenDir)
+		}
+	}
+	return nil
+}
+
+// usesServiceAccountTokenPath reports whether an element of template carries
+// {serviceAccountTokenPath}.
+func usesServiceAccountTokenPath(template []string) bool {
+	return slices.ContainsFunc(template, func(element string) bool {
+		return strings.Contains(element, "{"+placeholderServiceAccountTokenPath+"}")
+	})
+}
+
 // checkPlaceholders refuses a template element carrying a placeholder not in
 // allowed.
 func checkPlaceholders(field string, template, allowed []string) error {
@@ -443,6 +491,9 @@ type templateValues struct {
 	Namespace   string
 	// MemoryBytes is the charge memory admission took for the service.
 	MemoryBytes uint64
+	// ServiceAccountTokenPath is the file holding the engine's
+	// spec.serviceAccountToken; empty when the MetalRuntime asks for none.
+	ServiceAccountTokenPath string
 }
 
 // renderTemplate returns template with every placeholder replaced by its
@@ -458,6 +509,10 @@ func renderTemplate(template []string, values templateValues) ([]string, error) 
 			return nil, fmt.Errorf("the MetalRuntime passes {%s} and memory admission charged it nothing "+
 				"(--memory-check-mode warn after a failed estimate)", placeholderMemoryMiB)
 		}
+		if strings.Contains(element, "{"+placeholderServiceAccountTokenPath+"}") && values.ServiceAccountTokenPath == "" {
+			return nil, fmt.Errorf("{%s} names the token of spec.serviceAccountToken, and the MetalRuntime sets none",
+				placeholderServiceAccountTokenPath)
+		}
 	}
 	placeholderValues := map[string]string{
 		placeholderModelPath:   values.ModelPath,
@@ -469,6 +524,8 @@ func renderTemplate(template []string, values templateValues) ([]string, error) 
 		placeholderName:        values.Name,
 		placeholderNamespace:   values.Namespace,
 		placeholderMemoryMiB:   strconv.FormatUint(values.MemoryBytes/(1024*1024), 10),
+
+		placeholderServiceAccountTokenPath: values.ServiceAccountTokenPath,
 	}
 	rendered := make([]string, len(template))
 	for i, element := range template {
@@ -500,10 +557,12 @@ func metalRuntimeMemoryEstimate(memory inferencev1alpha1.MetalRuntimeMemory, mod
 }
 
 // metalRuntimeEnvEntries returns spec.env as NAME=value entries, sorted by
-// name.
-func metalRuntimeEnvEntries(spec inferencev1alpha1.MetalRuntimeSpec) []string {
+// name, with {serviceAccountTokenPath} replaced by serviceAccountTokenPath.
+// No other placeholder is replaced: env values are literal.
+func metalRuntimeEnvEntries(spec inferencev1alpha1.MetalRuntimeSpec, serviceAccountTokenPath string) []string {
 	entries := make([]string, 0, len(spec.Env))
 	for name, value := range spec.Env {
+		value = strings.ReplaceAll(value, "{"+placeholderServiceAccountTokenPath+"}", serviceAccountTokenPath)
 		entries = append(entries, name+"="+value)
 	}
 	slices.Sort(entries)

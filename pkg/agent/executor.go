@@ -183,6 +183,11 @@ type ExecutorConfig struct {
 	// applied. Nil means the MetalRuntime's own.
 	MetalRuntimeProbes *metalRuntimeProbes
 
+	// ServiceAccountToken is the first token of the MetalRuntime's
+	// spec.serviceAccountToken, which the executor writes before the engine
+	// starts; nil when it asks for none.
+	ServiceAccountToken *projectedServiceAccountToken
+
 	// EngineImage is the OCI image whose entrypoint a MetalRuntime service
 	// runs as its engine (metalRuntimeEngineImage); "" runs the MetalRuntime's
 	// binary.

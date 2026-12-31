@@ -146,7 +146,12 @@ type containerRunSpec struct {
 	// ModelDir is the host directory mounted read-only at
 	// containerModelDir; empty mounts none.
 	ModelDir string
-	Volumes  []containerVolume
+	// ServiceAccountTokenDir is the host directory of the engine's token,
+	// mounted read-only at containerServiceAccountTokenDir: a directory, so
+	// the renamed file of a renewal shows in the container; empty mounts
+	// none.
+	ServiceAccountTokenDir string
+	Volumes                []containerVolume
 	// Devices are fully qualified CDI device names.
 	Devices []string
 	// Env is NAME=value entries; PassthroughEnv names variables podman
@@ -193,6 +198,9 @@ func podmanContainerArgs(subcommand []string, logDriver string, spec containerRu
 	if spec.ModelDir != "" {
 		args = append(args, "--mount", bindMount(spec.ModelDir, containerModelDir, true))
 	}
+	if spec.ServiceAccountTokenDir != "" {
+		args = append(args, "--mount", bindMount(spec.ServiceAccountTokenDir, containerServiceAccountTokenDir, true))
+	}
 	for _, v := range spec.Volumes {
 		args = append(args, "--mount", bindMount(v.HostPath, v.ContainerPath, v.ReadOnly))
 	}
@@ -229,9 +237,13 @@ func pinnedImageReference(reference string, digest v1.Hash) (string, error) {
 	return ref.Context().Digest(digest.String()).String(), nil
 }
 
-// containerTemplateValues are values with {modelPath} and {modelDir} as the
-// container sees them: model's directory is containerModelDir.
+// containerTemplateValues are values with {modelPath}, {modelDir} and
+// {serviceAccountTokenPath} as the container sees them: model's directory is
+// containerModelDir, and the token's is containerServiceAccountTokenDir.
 func containerTemplateValues(values templateValues, model metalRuntimeModel) templateValues {
+	if values.ServiceAccountTokenPath != "" {
+		values.ServiceAccountTokenPath = containerServiceAccountTokenPath
+	}
 	if model.Dir == "" {
 		return values
 	}
@@ -342,8 +354,16 @@ func (e *MetalRuntimeExecutor) startContainer(ctx context.Context, config Execut
 	}
 	spec := containerRunSpec{
 		Name: containerName, Labels: e.containerLabels(config, digest.String()), Image: image, ModelDir: model.Dir,
-		Volumes: volumes, Devices: rt.Spec.Devices, Env: engine.Env, PassthroughEnv: e.passthroughEnvNames(),
+		Volumes: volumes, Devices: rt.Spec.Devices, PassthroughEnv: e.passthroughEnvNames(),
 		MemoryLimitBytes: config.ContainerMemoryLimitBytes, Args: args,
+		Env: metalRuntimeEnvEntries(rt.Spec, containerTemplateValues(target.Values, model).ServiceAccountTokenPath),
+	}
+	if token := engine.ServiceAccountToken; token != nil {
+		spec.ServiceAccountTokenDir = filepath.Dir(token.Path)
+		if strings.Contains(spec.ServiceAccountTokenDir, ",") {
+			return nil, fmt.Errorf("ServiceAccount token directory %s holds a comma, which a podman bind mount "+
+				"cannot carry", spec.ServiceAccountTokenDir)
+		}
 	}
 	port := target.Port
 	e.logger.Infow("starting MetalRuntime engine container",
