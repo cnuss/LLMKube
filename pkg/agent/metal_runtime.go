@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"path"
@@ -85,8 +84,8 @@ var placeholderRE = regexp.MustCompile(`\{([A-Za-z][A-Za-z0-9]*)\}`)
 const minimumGraceAfterPreStop = 2 * time.Second
 
 // resolvedMetalRuntime is a MetalRuntime as this host runs it: its spec, its
-// probes and lifecycle handlers as Kubernetes types with the probe defaults
-// applied, and the path each program it runs resolved to.
+// probes with the probe defaults applied, its lifecycle handlers, and the path
+// each program it runs resolved to.
 type resolvedMetalRuntime struct {
 	Name string
 	Spec inferencev1alpha1.MetalRuntimeSpec
@@ -101,20 +100,20 @@ type resolvedMetalRuntime struct {
 	ProgramPaths map[string]string
 }
 
-// newResolvedMetalRuntime converts spec's probes and lifecycle handlers and
+// newResolvedMetalRuntime copies spec's probes and lifecycle handlers and
 // validates the result; ProgramPaths is left for the caller to fill.
 func newResolvedMetalRuntime(name string, spec inferencev1alpha1.MetalRuntimeSpec) (resolvedMetalRuntime, error) {
 	rt := resolvedMetalRuntime{
 		Name: name,
 		Spec: *spec.DeepCopy(),
 		Probes: withMetalRuntimeProbeDefaults(metalRuntimeProbes{
-			Startup:   spec.StartupProbe.CoreV1Probe(),
-			Readiness: spec.ReadinessProbe.CoreV1Probe(),
-			Liveness:  spec.LivenessProbe.CoreV1Probe(),
+			Startup:   spec.StartupProbe.DeepCopy(),
+			Readiness: spec.ReadinessProbe.DeepCopy(),
+			Liveness:  spec.LivenessProbe.DeepCopy(),
 		}),
 	}
 	if lc := spec.Lifecycle; lc != nil {
-		rt.PostStart, rt.PreStop = lc.PostStart.CoreV1LifecycleHandler(), lc.PreStop.CoreV1LifecycleHandler()
+		rt.PostStart, rt.PreStop = lc.PostStart.DeepCopy(), lc.PreStop.DeepCopy()
 	}
 	if err := validateMetalRuntime(rt); err != nil {
 		return resolvedMetalRuntime{}, err
@@ -229,6 +228,9 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 		spec.Lifecycle.PreStop == nil):
 		return errors.New("a daemon needs lifecycle.postStart, which loads a model into it, " +
 			"and lifecycle.preStop, which unloads it")
+	case spec.Lifecycle != nil && spec.Lifecycle.StopSignal != nil:
+		return errors.New("lifecycle.stopSignal is not supported for a MetalRuntime: the agent stops a binary " +
+			"with SIGTERM")
 	case spec.Daemon != nil && spec.Output != nil:
 		return errors.New("spec.output is where the agent sends the stdout and stderr of an engine it starts; " +
 			"the agent starts no daemon")
@@ -256,10 +258,8 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 			return fmt.Errorf("spec.routes[%d]: %w", i, err)
 		}
 	}
-	for name := range spec.Env {
-		if !envNameRE.MatchString(name) {
-			return fmt.Errorf("spec.env name %q must match %s", name, envNameRE.String())
-		}
+	if err := validateMetalRuntimeEnv(spec.Env); err != nil {
+		return err
 	}
 	if err := validateMetalRuntimeMemory(spec.Memory); err != nil {
 		return err
@@ -278,6 +278,31 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	}
 	return validateLifecycleHandler(lifecycleHookPreStop, rt.PreStop)
 }
+
+// validateMetalRuntimeEnv refuses a spec.env the CRD would: a name listed
+// twice, a valueFrom, or more than maxMetalRuntimeEnvVars variables; and a
+// name that is not a POSIX environment variable name.
+func validateMetalRuntimeEnv(env []corev1.EnvVar) error {
+	if len(env) > maxMetalRuntimeEnvVars {
+		return fmt.Errorf("spec.env sets %d variables; at most %d", len(env), maxMetalRuntimeEnvVars)
+	}
+	for i, variable := range env {
+		if !envNameRE.MatchString(variable.Name) {
+			return fmt.Errorf("spec.env[%d] name %q must match %s", i, variable.Name, envNameRE.String())
+		}
+		if variable.ValueFrom != nil {
+			return fmt.Errorf("spec.env[%d] %s sets valueFrom, which a MetalRuntime does not support; set value",
+				i, variable.Name)
+		}
+		if slices.ContainsFunc(env[:i], func(other corev1.EnvVar) bool { return other.Name == variable.Name }) {
+			return fmt.Errorf("spec.env lists %s twice", variable.Name)
+		}
+	}
+	return nil
+}
+
+// maxMetalRuntimeEnvVars is the CRD's spec.env MaxItems.
+const maxMetalRuntimeEnvVars = 64
 
 // validateMetalRuntimeOutput refuses a spec.output stream destination the
 // CRD would: one other than LogFile and Discard.
@@ -373,7 +398,7 @@ func validateMetalRuntimeVolumes(volumes []inferencev1alpha1.MetalRuntimeVolume)
 func validateMetalRuntimeServiceAccountToken(spec inferencev1alpha1.MetalRuntimeSpec) error {
 	token := spec.ServiceAccountToken
 	if token == nil {
-		if usesServiceAccountTokenPath(spec.Args) || usesServiceAccountTokenPath(slices.Collect(maps.Values(spec.Env))) {
+		if usesServiceAccountTokenPath(spec.Args) || usesServiceAccountTokenPath(metalRuntimeEnvValues(spec.Env)) {
 			return fmt.Errorf("spec.args or spec.env passes {%s} and spec.serviceAccountToken is not set",
 				placeholderServiceAccountTokenPath)
 		}
@@ -408,6 +433,16 @@ func validateMetalRuntimeServiceAccountToken(spec inferencev1alpha1.MetalRuntime
 		}
 	}
 	return nil
+}
+
+// metalRuntimeEnvValues returns the value of each spec.env variable, in list
+// order.
+func metalRuntimeEnvValues(env []corev1.EnvVar) []string {
+	values := make([]string, 0, len(env))
+	for _, variable := range env {
+		values = append(values, variable.Value)
+	}
+	return values
 }
 
 // usesServiceAccountTokenPath reports whether an element of template carries
@@ -567,15 +602,14 @@ func metalRuntimeMemoryEstimate(memory inferencev1alpha1.MetalRuntimeMemory, mod
 	}
 }
 
-// metalRuntimeEnvEntries returns spec.env as NAME=value entries, sorted by
-// name, with {serviceAccountTokenPath} replaced by serviceAccountTokenPath.
+// metalRuntimeEnvEntries returns spec.env as NAME=value entries, in list
+// order, with {serviceAccountTokenPath} replaced by serviceAccountTokenPath.
 // No other placeholder is replaced: env values are literal.
 func metalRuntimeEnvEntries(spec inferencev1alpha1.MetalRuntimeSpec, serviceAccountTokenPath string) []string {
 	entries := make([]string, 0, len(spec.Env))
-	for name, value := range spec.Env {
-		value = strings.ReplaceAll(value, "{"+placeholderServiceAccountTokenPath+"}", serviceAccountTokenPath)
-		entries = append(entries, name+"="+value)
+	for _, variable := range spec.Env {
+		value := strings.ReplaceAll(variable.Value, "{"+placeholderServiceAccountTokenPath+"}", serviceAccountTokenPath)
+		entries = append(entries, variable.Name+"="+value)
 	}
-	slices.Sort(entries)
 	return entries
 }

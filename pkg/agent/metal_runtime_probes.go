@@ -31,6 +31,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+
+	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 )
 
 // Probe field defaults, as the kubelet applies them.
@@ -78,7 +80,7 @@ type metalRuntimeProbes struct {
 // what its exec probes and exec lifecycle handlers run with.
 type metalRuntimeProbeTarget struct {
 	// Port is the engine's or the daemon's port: the port of a probe or an
-	// httpGet handler that names none, and the {port} of an exec probe.
+	// httpGet handler on port engine, and the {port} of an exec probe.
 	Port int
 	// Values fill an exec probe command's other placeholders.
 	Values templateValues
@@ -93,7 +95,7 @@ type metalRuntimeProbeTarget struct {
 // none.
 func defaultMetalRuntimeProbes() metalRuntimeProbes {
 	httpGet := func() corev1.ProbeHandler {
-		return corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: defaultProbePath}}
+		return corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: defaultProbePath, Port: enginePortName}}
 	}
 	startup := &corev1.Probe{
 		ProbeHandler:     httpGet(),
@@ -128,6 +130,10 @@ func withProbeDefaults(probe *corev1.Probe) *corev1.Probe {
 	return p
 }
 
+// enginePortName is the port of a MetalRuntime probe or httpGet handler: the
+// engine's port.
+var enginePortName = intstr.FromString(inferencev1alpha1.MetalRuntimeEnginePortName)
+
 // probeAuthor is who wrote a probe, which decides what it may do.
 type probeAuthor int
 
@@ -159,6 +165,10 @@ func validateMetalRuntimeProbe(kind string, probe *corev1.Probe, author probeAut
 	if err := validateProbeTiming(kind, probe); err != nil {
 		return err
 	}
+	if author == probeFromMetalRuntime && probe.TerminationGracePeriodSeconds != nil {
+		return fmt.Errorf("%s probe sets terminationGracePeriodSeconds; spec.terminationGracePeriodSeconds "+
+			"bounds every stop of a MetalRuntime engine", kind)
+	}
 	switch {
 	case h.GRPC != nil:
 		return fmt.Errorf("%s probe uses grpc, which MetalRuntimes do not support; use httpGet, tcpSocket or exec", kind)
@@ -178,11 +188,15 @@ func validateMetalRuntimeProbe(kind string, probe *corev1.Probe, author probeAut
 }
 
 // validateHTTPGetAction refuses an httpGet the agent cannot send: one over
-// HTTPS or to another host than 127.0.0.1.
+// HTTPS or HTTP/2, or to another host than 127.0.0.1.
 func validateHTTPGetAction(what string, action *corev1.HTTPGetAction) error {
 	if action.Scheme != "" && action.Scheme != corev1.URISchemeHTTP {
 		return fmt.Errorf("%s httpGet scheme %s is not supported; MetalRuntime engines are reached over HTTP",
 			what, action.Scheme)
+	}
+	if action.Protocol != nil && *action.Protocol != corev1.HTTPProtocolHTTP1 {
+		return fmt.Errorf("%s httpGet protocol %s is not supported; the agent sends the GET over HTTP/1.1",
+			what, *action.Protocol)
 	}
 	if action.Host != "" {
 		return fmt.Errorf("%s httpGet host %q: MetalRuntime engines are reached on 127.0.0.1; remove host",
@@ -206,7 +220,8 @@ func validateExecCommand(what string, command, allowed []string) error {
 
 // validateLifecycleHandler refuses a lifecycle handler the agent cannot run as
 // the kubelet would: none or several of exec, httpGet and sleep, a tcpSocket
-// handler, which Kubernetes deprecated, and a sleep of no time.
+// handler, which Kubernetes deprecated, an httpGet on another port than
+// engine, and a negative sleep.
 func validateLifecycleHandler(hook string, h *corev1.LifecycleHandler) error {
 	if h == nil {
 		return nil
@@ -230,13 +245,14 @@ func validateLifecycleHandler(hook string, h *corev1.LifecycleHandler) error {
 		if err := validateHTTPGetAction(what, h.HTTPGet); err != nil {
 			return err
 		}
-		if p := h.HTTPGet.Port; p.Type == intstr.Int && p.IntVal < 0 {
-			return fmt.Errorf("%s httpGet port %d is negative", what, p.IntVal)
+		if h.HTTPGet.Port != enginePortName {
+			return fmt.Errorf("%s httpGet port %s must be %s, the engine's port", what, h.HTTPGet.Port.String(),
+				inferencev1alpha1.MetalRuntimeEnginePortName)
 		}
 		return nil
 	case h.Sleep != nil:
-		if h.Sleep.Seconds <= 0 {
-			return fmt.Errorf("%s sleep seconds %d must be positive", what, h.Sleep.Seconds)
+		if h.Sleep.Seconds < 0 {
+			return fmt.Errorf("%s sleep seconds %d is negative", what, h.Sleep.Seconds)
 		}
 		return nil
 	}
@@ -266,9 +282,14 @@ func validateProbeTiming(kind string, probe *corev1.Probe) error {
 	return nil
 }
 
-// validateProbePort refuses a negative port, and a numeric port in a probe
-// from an InferenceService: it may probe only the engine's own port.
+// validateProbePort refuses a MetalRuntime probe's port other than engine,
+// a negative port, and a numeric port in a probe from an InferenceService: it
+// may probe only the engine's own port.
 func validateProbePort(kind, handler string, port intstr.IntOrString, author probeAuthor) error {
+	if author == probeFromMetalRuntime && port != enginePortName {
+		return fmt.Errorf("%s probe %s port %s must be %s, the engine's port", kind, handler, port.String(),
+			inferencev1alpha1.MetalRuntimeEnginePortName)
+	}
 	if port.Type == intstr.Int && port.IntVal < 0 {
 		return fmt.Errorf("%s probe %s port %d is negative", kind, handler, port.IntVal)
 	}
@@ -280,7 +301,7 @@ func validateProbePort(kind, handler string, port intstr.IntOrString, author pro
 }
 
 // probePort is the port a probe dials: its own numeric port, or for an unset,
-// zero or named port the engine's.
+// zero or named port, engine included, the engine's.
 func probePort(port intstr.IntOrString, enginePort int) int {
 	if port.Type == intstr.Int && port.IntVal > 0 {
 		return int(port.IntVal)

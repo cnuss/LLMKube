@@ -393,10 +393,10 @@ func TestRenderTemplate_ServiceAccountTokenPath(t *testing.T) {
 }
 
 func TestMetalRuntimeEnvEntries_ServiceAccountTokenPath(t *testing.T) {
-	spec := inferencev1alpha1.MetalRuntimeSpec{Env: map[string]string{
-		"TOKEN_FILE": "{serviceAccountTokenPath}", "LITERAL": "{modelPath}"}}
+	spec := inferencev1alpha1.MetalRuntimeSpec{Env: []corev1.EnvVar{
+		{Name: "TOKEN_FILE", Value: "{serviceAccountTokenPath}"}, {Name: "LITERAL", Value: "{modelPath}"}}}
 	got := metalRuntimeEnvEntries(spec, "/run/llmkube/serviceaccount/token")
-	want := []string{"LITERAL={modelPath}", "TOKEN_FILE=/run/llmkube/serviceaccount/token"}
+	want := []string{"TOKEN_FILE=/run/llmkube/serviceaccount/token", "LITERAL={modelPath}"}
 	if !slices.Equal(got, want) {
 		t.Errorf("env = %q, want %q", got, want)
 	}
@@ -423,7 +423,7 @@ func TestValidateMetalRuntime_ServiceAccountToken(t *testing.T) {
 		{HostPath: "/srv/x", ContainerPath: "/run/llmkube/serviceaccount/x"}}
 	argsWithout := testMetalRuntime("laya", "fake-engine", "--token-file", "{serviceAccountTokenPath}")
 	envWithout := testMetalRuntime("laya", "fake-engine")
-	envWithout.Spec.Env = map[string]string{"TOKEN_FILE": "{serviceAccountTokenPath}"}
+	envWithout.Spec.Env = []corev1.EnvVar{{Name: "TOKEN_FILE", Value: "{serviceAccountTokenPath}"}}
 	for name, tc := range map[string]struct {
 		mr   *inferencev1alpha1.MetalRuntime
 		want string
@@ -754,7 +754,7 @@ func TestMetalRuntimeStartProcess_WritesTheTokenAndPassesItsPath(t *testing.T) {
 			recordCmd(`cat "$TOKEN_FILE"`, tokenSeen)+
 			"exec sleep 60\n")
 	cfg.MetalRuntime.Spec.Args = []string{"--token-file", "{serviceAccountTokenPath}"}
-	cfg.MetalRuntime.Spec.Env = map[string]string{"TOKEN_FILE": "{serviceAccountTokenPath}"}
+	cfg.MetalRuntime.Spec.Env = []corev1.EnvVar{{Name: "TOKEN_FILE", Value: "{serviceAccountTokenPath}"}}
 	cfg.MetalRuntime.Spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a",
 		Path: "auth/token"}
 	dir := filepath.Join(t.TempDir(), "ns", "isvc")
@@ -796,7 +796,7 @@ func TestMetalRuntimeStartProcess_WritesTheTokenAndPassesItsPath(t *testing.T) {
 func TestMetalRuntimeStartProcess_ContainerMountsTheTokenReadOnly(t *testing.T) {
 	e, cfg, containers, _ := containerExecutorFixture(t)
 	cfg.MetalRuntime.Spec.Args = []string{"--token-file", "{serviceAccountTokenPath}"}
-	cfg.MetalRuntime.Spec.Env = map[string]string{"TOKEN_FILE": "{serviceAccountTokenPath}"}
+	cfg.MetalRuntime.Spec.Env = []corev1.EnvVar{{Name: "TOKEN_FILE", Value: "{serviceAccountTokenPath}"}}
 	cfg.MetalRuntime.Spec.ServiceAccountToken = &corev1.ServiceAccountTokenProjection{Audience: "a",
 		Path: "auth/token"}
 	dir := filepath.Join(t.TempDir(), "ns", "isvc")

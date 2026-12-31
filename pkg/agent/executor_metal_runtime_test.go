@@ -62,7 +62,7 @@ func metalRuntimeFixture(t *testing.T, body string) (*MetalRuntimeExecutor, Exec
 	program := writeProgram(t, dir, "fake-engine", body)
 	mr := testMetalRuntime("fake", "fake-engine", "serve", "--model", "{modelPath}", "--host", "{bindHost}",
 		"--port={port}", "--alias", "{servedModel}", "--budget", "{memoryMiB}")
-	mr.Spec.Env = map[string]string{"FAKE_ENGINE_MODE": "test"}
+	mr.Spec.Env = []corev1.EnvVar{{Name: "FAKE_ENGINE_MODE", Value: "test"}}
 	readiness := httpGetProbe("/ready")
 	readiness.PeriodSeconds, readiness.FailureThreshold = 1, 10
 	rt := resolvedMetalRuntime{Name: mr.Name, Spec: mr.Spec, Probes: metalRuntimeProbes{Readiness: readiness},

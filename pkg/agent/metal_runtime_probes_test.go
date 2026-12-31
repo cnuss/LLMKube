@@ -41,7 +41,7 @@ import (
 
 func httpGetProbe(path string) *corev1.Probe {
 	return withProbeDefaults(&corev1.Probe{ProbeHandler: corev1.ProbeHandler{
-		HTTPGet: &corev1.HTTPGetAction{Path: path}}})
+		HTTPGet: &corev1.HTTPGetAction{Path: path, Port: enginePortName}}})
 }
 
 func statusServer(t *testing.T, status *atomic.Int32) int {
@@ -118,7 +118,8 @@ func TestRunMetalRuntimeProbe_TimeoutIsAFailure(t *testing.T) {
 }
 
 func TestRunMetalRuntimeProbe_TCPSocket(t *testing.T) {
-	probe := withProbeDefaults(&corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{}}})
+	probe := withProbeDefaults(&corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+		TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}}})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +280,8 @@ func TestWaitForMetalRuntimeStartup_ReadinessFailuresDoNotFailTheStart(t *testin
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	startup := withProbeDefaults(&corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{}},
+	startup := withProbeDefaults(&corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+		TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}},
 		PeriodSeconds: 1, FailureThreshold: 10})
 	readiness := httpGetProbe("/ready")
 	readiness.PeriodSeconds, readiness.FailureThreshold = 1, 1
@@ -313,8 +315,9 @@ func TestEffectiveMetalRuntimeProbes(t *testing.T) {
 	}
 
 	isvc.Spec.ProbeOverrides = &inferencev1alpha1.ProbeOverrides{
-		Readiness: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/ready"}}},
-		Liveness:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{}}},
+		Readiness: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{Path: "/ready", Port: enginePortName}}},
+		Liveness: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}}},
 	}
 	got := effectiveMetalRuntimeProbes(rt, isvc)
 	if got.Readiness.HTTPGet.Path != "/ready" || got.Readiness.PeriodSeconds != 10 || got.Liveness.TCPSocket == nil ||
@@ -329,7 +332,7 @@ func TestEffectiveMetalRuntimeProbes(t *testing.T) {
 			"= 23 and the MetalRuntime's own left alone", got.Startup.FailureThreshold, rt.Probes.Startup.FailureThreshold)
 	}
 	isvc.Spec.ProbeOverrides.Startup = &corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{}},
+		ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}},
 	}
 	if got := effectiveMetalRuntimeProbes(rt, isvc); got.Startup.FailureThreshold != 3 || got.Startup.TCPSocket == nil {
 		t.Errorf("startupTimeout with a startup override: %+v, want the override as written", got.Startup)
@@ -367,8 +370,13 @@ func TestValidateMetalRuntimeProbe_FromInferenceService(t *testing.T) {
 	}
 	numeric := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{
 		Port: intstr.FromInt32(8081)}}}
-	if err := validateMetalRuntimeProbe(probeKindReadiness, numeric, probeFromMetalRuntime); err != nil {
-		t.Errorf("a numeric port from a MetalRuntime refused: %v", err)
+	if err := validateMetalRuntimeProbe(probeKindReadiness, numeric, probeFromMetalRuntime); err == nil ||
+		!strings.Contains(err.Error(), "port 8081 must be engine") {
+		t.Errorf("a numeric port from a MetalRuntime: %v, want a refusal naming port engine", err)
+	}
+	engine := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}}}
+	if err := validateMetalRuntimeProbe(probeKindReadiness, engine, probeFromMetalRuntime); err != nil {
+		t.Errorf("port engine from a MetalRuntime refused: %v", err)
 	}
 }
 
@@ -547,9 +555,10 @@ func TestHealthMonitor_SkipsMetalRuntimeServices(t *testing.T) {
 	}
 }
 
-// TestValidateLifecycleHandler: exec, httpGet and sleep are accepted;
-// tcpSocket, two handlers, an empty sleep and an exec placeholder outside the
-// lifecycle set are refused.
+// TestValidateLifecycleHandler: exec, httpGet on port engine and sleep,
+// zero seconds included, are accepted; tcpSocket, two handlers, an httpGet on
+// another port, a negative sleep and an exec placeholder outside the lifecycle
+// set are refused.
 func TestValidateLifecycleHandler(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -557,17 +566,25 @@ func TestValidateLifecycleHandler(t *testing.T) {
 		want    string
 	}{
 		{"exec", execLifecycle("magnitude", "models", "load", "{servedModel}", "{memoryMiB}"), ""},
-		{"httpGet", &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/warm"}}, ""},
+		{"httpGet", &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/warm", Port: enginePortName}}, ""},
 		{"sleep", &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 2}}, ""},
-		{"tcpSocket", &corev1.LifecycleHandler{TCPSocket: &corev1.TCPSocketAction{}},
+		{"tcpSocket", &corev1.LifecycleHandler{TCPSocket: &corev1.TCPSocketAction{Port: enginePortName}},
 			"Kubernetes deprecated for lifecycle hooks"},
 		{"two handlers", &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"warm"}},
 			Sleep: &corev1.SleepAction{Seconds: 1}}, "set exactly one"},
-		{"a sleep of no time", &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{}}, "must be positive"},
+		{"a sleep of no time", &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{}}, ""},
+		{"a negative sleep", &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: -1}}, "is negative"},
 		{"{bindHost}", execLifecycle("warm", "{bindHost}"), "unknown placeholder {bindHost}"},
 		{"a command with a path", execLifecycle("/usr/bin/curl", "x"), "bare program name"},
 		{"an HTTPS httpGet", &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{
-			Path: "/", Scheme: corev1.URISchemeHTTPS}}, "scheme HTTPS is not supported"},
+			Path: "/", Port: enginePortName, Scheme: corev1.URISchemeHTTPS}}, "scheme HTTPS is not supported"},
+		{"an HTTP/2 httpGet", &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{
+			Path: "/", Port: enginePortName, Protocol: ptr.To(corev1.HTTPProtocolHTTP2)}},
+			"protocol HTTP2 is not supported"},
+		{"an httpGet with no port", &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/warm"}},
+			"httpGet port 0 must be engine"},
+		{"an httpGet on a numbered port", &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{
+			Path: "/warm", Port: intstr.FromInt32(8080)}}, "httpGet port 8080 must be engine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateLifecycleHandler(lifecycleHookPostStart, tc.handler)
@@ -585,8 +602,8 @@ func TestValidateLifecycleHandler(t *testing.T) {
 }
 
 // TestRunLifecycleHandler: an exec handler must exit 0, an httpGet handler
-// with no port reaches the engine's port and must answer 200-399, and a sleep
-// waits its seconds unless the context ends first.
+// on port engine reaches the engine's port and must answer 200-399, and a
+// sleep waits its seconds unless the context ends first.
 func TestRunLifecycleHandler(t *testing.T) {
 	rules, dir := fakeProgramRules(t)
 	writeProgram(t, dir, "ok", "exit 0\n")
@@ -602,7 +619,7 @@ func TestRunLifecycleHandler(t *testing.T) {
 		!strings.Contains(err.Error(), "lifecycle.postStart") || !strings.Contains(err.Error(), "not loaded") {
 		t.Errorf("exec exiting 2: %v, want a failure naming the hook and the output", err)
 	}
-	get := &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/warm"}}
+	get := &corev1.LifecycleHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/warm", Port: enginePortName}}
 	if err := runLifecycleHandler(ctx, lifecycleHookPostStart, get, target); err != nil {
 		t.Errorf("httpGet on the engine's port answering 200: %v", err)
 	}
@@ -617,6 +634,26 @@ func TestRunLifecycleHandler(t *testing.T) {
 	if err := runLifecycleHandler(short, lifecycleHookPreStop, sleep, target); err == nil ||
 		time.Since(start) > 5*time.Second {
 		t.Errorf("a 30s sleep under a 200ms deadline: err = %v after %s, want it cut short", err, time.Since(start))
+	}
+}
+
+// TestRunPreStop_SleepWaitsWithinTheGracePeriod: a preStop sleep waits its
+// seconds, and one longer than the grace period ends with it.
+func TestRunPreStop_SleepWaitsWithinTheGracePeriod(t *testing.T) {
+	target := metalRuntimeProbeTarget{}
+	engine := &metalRuntimeEngine{GracePeriodSeconds: 3,
+		PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 1}}}
+	start := time.Now()
+	if err := runPreStop(engine, target); err != nil || time.Since(start) < time.Second {
+		t.Errorf("a 1s preStop sleep in a 3s grace period: err = %v after %s, want nil after 1s", err,
+			time.Since(start))
+	}
+	engine = &metalRuntimeEngine{GracePeriodSeconds: 1,
+		PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 30}}}
+	start = time.Now()
+	if err := runPreStop(engine, target); err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("a 30s preStop sleep in a 1s grace period: err = %v after %s, want it cut short at 1s", err,
+			time.Since(start))
 	}
 }
 
