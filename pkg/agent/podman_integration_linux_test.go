@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,11 +36,10 @@ import (
 // in for an engine.
 const podmanIntegrationImage = "docker.io/library/busybox:1.37"
 
-// TestPodmanExecutor_RealPodman runs a MetalRuntime engine container with the
-// host's rootless podman: busybox httpd serves the model directory, mounted
-// at /models, on 127.0.0.1:{port} of the host's network, and writes into a
-// volume. It is skipped without podman or without the registry.
-func TestPodmanExecutor_RealPodman(t *testing.T) {
+// realPodman is the host's rootless podman and an image store that resolves
+// podmanIntegrationImage, or a skip.
+func realPodman(t *testing.T) (podmanCLI, *ociimage.Store) {
+	t.Helper()
 	program, err := exec.LookPath(podmanProgramName)
 	if err != nil {
 		t.Skip("podman is not on $PATH")
@@ -53,6 +53,61 @@ func TestPodmanExecutor_RealPodman(t *testing.T) {
 	if _, err := images.Resolve(ctx, podmanIntegrationImage); err != nil {
 		t.Skipf("cannot resolve %s: %v", podmanIntegrationImage, err)
 	}
+	return containers, images
+}
+
+// TestPodmanExecutor_RealPodmanDiscardedStdout runs an engine container whose
+// stdout is Discard with the host's rootless podman: its stderr reaches the
+// log file, its stdout only the tail, and podman keeps no log of it.
+func TestPodmanExecutor_RealPodmanDiscardedStdout(t *testing.T) {
+	containers, images := realPodman(t)
+	ctx := context.Background()
+	store := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(store, "www"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mr := imageMetalRuntime("busybox", "sh", "-c",
+		"echo secret answer; echo engine warning >&2; exec httpd -f -p {bindHost}:{port} -h /etc")
+	mr.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: inferencev1alpha1.MetalRuntimeStreamDiscard}
+	readiness := httpGetProbe("/passwd")
+	readiness.PeriodSeconds, readiness.FailureThreshold = 1, 30
+	rt := resolvedMetalRuntime{Name: mr.Name, Spec: mr.Spec, Probes: metalRuntimeProbes{Readiness: readiness},
+		ProgramPaths: map[string]string{}}
+	e := NewMetalRuntimeExecutor(store, nil, binaryRules{}, newNopLogger())
+	e.engineImages, e.containers, e.containerStateDir = images, containers, t.TempDir()
+	cfg := ExecutorConfig{Name: "podman-discard-it", Namespace: "llmkube-test", ModelSource: "www",
+		MetalRuntime: &rt, EngineImage: podmanIntegrationImage, Executor: inferencev1alpha1.ExecutorPodman,
+		AdmittedMemoryBytes: 1 << 30, SpecHash: "integration"}
+	name := engineContainerName(cfg.Namespace, cfg.Name)
+	t.Cleanup(func() { _ = stopEngineContainer(context.Background(), containers, name, time.Second) })
+
+	proc, err := e.StartProcess(ctx, cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	if out, err := exec.Command(containers.program, "logs", name).CombinedOutput(); err == nil {
+		t.Errorf("podman logs %s = %q, want none kept", name, out)
+	}
+	if err := stopEngineContainer(ctx, containers, name, 5*time.Second); err != nil {
+		t.Fatalf("stopEngineContainer: %v", err)
+	}
+	<-proc.exit.done
+	log, err := os.ReadFile(proc.logPath)
+	if err != nil || strings.Contains(string(log), "secret answer") || !strings.Contains(string(log), "engine warning") {
+		t.Errorf("log = %q, %v; want the stderr and no stdout", log, err)
+	}
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "secret answer" {
+		t.Errorf("discarded tail = %q, want the stdout", tail)
+	}
+}
+
+// TestPodmanExecutor_RealPodman runs a MetalRuntime engine container with the
+// host's rootless podman: busybox httpd serves the model directory, mounted
+// at /models, on 127.0.0.1:{port} of the host's network, and writes into a
+// volume. It is skipped without podman or without the registry.
+func TestPodmanExecutor_RealPodman(t *testing.T) {
+	containers, images := realPodman(t)
+	ctx := context.Background()
 
 	store := t.TempDir()
 	www := filepath.Join(store, "www")

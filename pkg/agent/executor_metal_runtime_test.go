@@ -134,6 +134,12 @@ func TestMetalRuntimeStartProcess_HealthyChildThenStop(t *testing.T) {
 	if _, err := os.Stat(logPath); err != nil {
 		t.Errorf("per-process log not created: %v", err)
 	}
+	if proc.discardedOutput != nil || spawned.MetalRuntime.DiscardedOutputPipe != "" {
+		t.Errorf("engine with no spec.output has a discarded output pipe %q", spawned.MetalRuntime.DiscardedOutputPipe)
+	}
+	if pipes, _ := filepath.Glob(filepath.Join(e.modelStorePath, "*.fifo")); len(pipes) != 0 {
+		t.Errorf("engine with no spec.output made pipes %q", pipes)
+	}
 	wantArgs := []string{"serve", "--model", modelPath, "--host", "127.0.0.1",
 		fmt.Sprintf("--port=%d", port), "--alias", "qwen38", "--budget", "1024"}
 	if got := readLines(t, argsFile); !reflect.DeepEqual(got, wantArgs) {
@@ -538,4 +544,119 @@ func TestMetalRuntimeStartProcess_ModelDirInExtraArgs(t *testing.T) {
 	if usesModelPlaceholder(cfg.MetalRuntime, []string{"--name", "{name}"}) {
 		t.Error("a template without {modelPath} or {modelDir} resolves the model")
 	}
+}
+
+// discardFixture is metalRuntimeFixture with spec.output stdout and stderr
+// set, serving its readiness probe. {written} in body is a file the engine
+// can touch once it has written its output, which waitForFile waits on.
+func discardFixture(t *testing.T, body string, stdout, stderr inferencev1alpha1.MetalRuntimeStreamDestination,
+) (*MetalRuntimeExecutor, ExecutorConfig, string) {
+	t.Helper()
+	written := filepath.Join(t.TempDir(), "written")
+	e, cfg, _ := metalRuntimeFixture(t, strings.ReplaceAll(body, "{written}", written))
+	cfg.MetalRuntime.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: stdout, Stderr: stderr}
+	port := readyPathPort(t)
+	e.allocatePort = func() (int, error) { return port, nil }
+	return e, cfg, written
+}
+
+// requireNoFileHolds fails when a regular file under dir holds text.
+func requireNoFileHolds(t *testing.T, dir, text string) {
+	t.Helper()
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return nil
+		}
+		if content, _ := os.ReadFile(path); strings.Contains(string(content), text) {
+			t.Errorf("%s holds %q", path, text)
+		}
+		return nil
+	})
+}
+
+// TestMetalRuntimeStartProcess_DiscardWritesNoLogFile: with both streams
+// Discard, the engine's output reaches no file, only the in-memory tail, and
+// its named pipe goes with the engine.
+func TestMetalRuntimeStartProcess_DiscardWritesNoLogFile(t *testing.T) {
+	discard := inferencev1alpha1.MetalRuntimeStreamDiscard
+	e, cfg, written := discardFixture(t, "echo 'srv  log_server_r: response: secret answer'\n"+
+		"echo 'warn: secret prompt' >&2\ntouch {written}\nexec sleep 60\n", discard, discard)
+	var spawned SpawnedProcess
+	cfg.OnSpawned = func(sp SpawnedProcess) error { spawned = sp; return nil }
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	logPath := filepath.Join(e.modelStorePath, "metalruntime-fake-ns-isvc.log")
+	if _, err := os.Lstat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("log file %s: %v, want none", logPath, err)
+	}
+	if proc.logPath != "" || spawned.LogPath != "" {
+		t.Errorf("process log %q, recorded log %q; want none", proc.logPath, spawned.LogPath)
+	}
+	pipe := filepath.Join(e.modelStorePath, "metalruntime-fake-ns-isvc.discarded.fifo")
+	if proc.MetalRuntime.DiscardedOutputPipe != pipe || spawned.MetalRuntime.DiscardedOutputPipe != pipe {
+		t.Errorf("recorded pipe = %q, want %s", spawned.MetalRuntime.DiscardedOutputPipe, pipe)
+	}
+	if info, err := os.Lstat(pipe); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Errorf("pipe %s = %v, %v; want a named pipe", pipe, info, err)
+	}
+	waitForFile(t, written)
+	if err := e.StopProcess(proc.PID); err != nil {
+		t.Fatalf("StopProcess: %v", err)
+	}
+	tail := proc.discardedOutput.lastLines(processLogTailLines)
+	for _, want := range []string{"secret answer", "secret prompt"} {
+		if !strings.Contains(tail, want) {
+			t.Errorf("discarded tail = %q, want %q", tail, want)
+		}
+	}
+	requireNoFileHolds(t, e.modelStorePath, "secret")
+	waitForPathGone(t, pipe)
+}
+
+// TestMetalRuntimeStartProcess_DiscardedExitCarriesTheTail: an engine that
+// exits during its start reports what it wrote to a Discard stream in the
+// error, which the agent logs, and not in the Event's summary.
+func TestMetalRuntimeStartProcess_DiscardedExitCarriesTheTail(t *testing.T) {
+	e, cfg, _ := discardFixture(t, "echo 'error: no such model'\nexit 3\n",
+		inferencev1alpha1.MetalRuntimeStreamDiscard, inferencev1alpha1.MetalRuntimeStreamLogFile)
+	e.allocatePort = func() (int, error) { return closedPort(t), nil }
+	_, err := e.StartProcess(context.Background(), cfg)
+	if err == nil {
+		t.Fatal("StartProcess succeeded with a child that exited")
+	}
+	for _, want := range []string{"no such model", "exit status 3"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q: %v", want, err)
+		}
+	}
+	if summary, _ := summarizeForEvent(err); strings.Contains(summary, "no such model") {
+		t.Errorf("Event summary %q carries the discarded output", summary)
+	}
+	requireNoFileHolds(t, e.modelStorePath, "no such model")
+}
+
+// TestMetalRuntimeStartProcess_DiscardStdoutKeepsStderrInTheLog: a Discard
+// stdout stays out of the log file its LogFile stderr goes to.
+func TestMetalRuntimeStartProcess_DiscardStdoutKeepsStderrInTheLog(t *testing.T) {
+	e, cfg, written := discardFixture(t, "echo 'srv  log_server_r: response: secret answer'\n"+
+		"echo 'fatal error: out of memory' >&2\ntouch {written}\nexec sleep 60\n",
+		inferencev1alpha1.MetalRuntimeStreamDiscard, inferencev1alpha1.MetalRuntimeStreamLogFile)
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	waitForFile(t, written)
+	if err := e.StopProcess(proc.PID); err != nil {
+		t.Fatalf("StopProcess: %v", err)
+	}
+	log, err := os.ReadFile(proc.logPath)
+	if err != nil || !strings.Contains(string(log), "out of memory") {
+		t.Errorf("log = %q, %v; want the engine's stderr", log, err)
+	}
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); !strings.Contains(tail, "secret answer") {
+		t.Errorf("discarded tail = %q, want the engine's stdout", tail)
+	}
+	requireNoFileHolds(t, e.modelStorePath, "secret")
 }

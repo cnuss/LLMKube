@@ -528,6 +528,41 @@ spec:
                 x-kubernetes-validations:
                 - message: set exactly one of residentBytes and modelFileFraction
                   rule: has(self.residentBytes) != has(self.modelFileFraction)
+              output:
+                description: |-
+                  Output is where the engine's stdout and stderr go. LogFile, the
+                  default, writes a stream to the engine's log file on the host,
+                  <model store>/metalruntime-<runtime>-<namespace>-<name>.log (mode 0600;
+                  the previous run's is kept as <log>.1). Discard writes nothing of a
+                  stream to disk: the agent keeps its last 64 KiB in memory, and writes
+                  the last lines of that to its own log only when the engine fails its
+                  start or exits. An engine that logs request or response content writes
+                  that content to the host's disk unless the stream it logs on is
+                  Discard.
+
+                  A host process writes a Discard stream to a named pipe beside the log
+                  file. While the agent is not running the pipe holds what the engine
+                  writes, 8 KiB on macOS and 64 KiB on Linux, and the engine then blocks
+                  writing to the stream until the agent runs again. Under spec.executor
+                  podman a Discard stream runs the container with podman's none log
+                  driver, so podman logs shows nothing of the container, and what the
+                  engine writes while the agent is not running is lost.
+                properties:
+                  stderr:
+                    default: LogFile
+                    description: Stderr is where the engine's standard error goes.
+                    enum:
+                    - LogFile
+                    - Discard
+                    type: string
+                  stdout:
+                    default: LogFile
+                    description: Stdout is where the engine's standard output goes.
+                    enum:
+                    - LogFile
+                    - Discard
+                    type: string
+                type: object
               readinessProbe:
                 description: |-
                   ReadinessProbe withdraws the host's endpoint while it fails, without
@@ -921,6 +956,9 @@ spec:
                 it, and lifecycle.preStop, which unloads it
               rule: '!has(self.daemon) || (has(self.lifecycle) && has(self.lifecycle.postStart)
                 && has(self.lifecycle.preStop))'
+            - message: output is where the agent sends the stdout and stderr of an
+                engine it starts; the agent starts no daemon
+              rule: '!has(self.daemon) || !has(self.output)'
         required:
         - spec
         type: object

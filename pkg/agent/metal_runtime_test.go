@@ -149,6 +149,16 @@ func TestValidateMetalRuntimeSpec_Errors(t *testing.T) {
 			s.Env = map[string]string{"BAD-NAME": "1"}
 			return s
 		}(), "spec.env name"},
+		{"an unknown stream destination", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := base()
+			s.Output = &inferencev1alpha1.MetalRuntimeOutput{Stderr: "Journal"}
+			return s
+		}(), "spec.output.stderr"},
+		{"a daemon with output", func() inferencev1alpha1.MetalRuntimeSpec {
+			s := daemon()
+			s.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: inferencev1alpha1.MetalRuntimeStreamDiscard}
+			return s
+		}(), "the agent starts no daemon"},
 		{"no memory", func() inferencev1alpha1.MetalRuntimeSpec {
 			s := base()
 			s.Memory = inferencev1alpha1.MetalRuntimeMemory{}

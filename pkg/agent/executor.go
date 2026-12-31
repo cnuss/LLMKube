@@ -214,6 +214,9 @@ type ExecutorConfig struct {
 	// metalRuntimeEngine is what the MetalRuntime executor records about the
 	// engine it is starting, for the provisional record.
 	metalRuntimeEngine *metalRuntimeEngine
+	// discardedOutput is the tail of the Discard streams of the MetalRuntime
+	// engine being started; nil when it has none.
+	discardedOutput *discardedOutputTail
 
 	// BindHost overrides the address an inference engine binds to. Empty
 	// means engineBindHost (loopback). The agent's deprecated

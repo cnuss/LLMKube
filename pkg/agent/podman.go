@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -67,10 +68,17 @@ type containerRuntime interface {
 	Pull(ctx context.Context, image string) error
 	// ImageCommand is the Cmd of a pulled image's config.
 	ImageCommand(ctx context.Context, image string) ([]string, error)
-	// Run starts a detached container with podman run's args and returns its
-	// ID. A CDI device no host CDI spec defines is a
+	// Run runs podman with args, podman run --detach or podman create, and
+	// returns the container's ID. A CDI device no host CDI spec defines is a
 	// *ContainerDeviceNotAvailableError.
 	Run(ctx context.Context, args []string) (string, error)
+	// StartAttached starts a created container attached to its output,
+	// copied to stdout and stderr, and reports its exit: done closes once it
+	// stops.
+	StartAttached(container string, stdout, stderr io.Writer) (*childExit, error)
+	// Attach copies a running container's output from now on to stdout and
+	// stderr; done closes once the copy ends.
+	Attach(container string, stdout, stderr io.Writer) (*childExit, error)
 	// Inspect reports container, by name or ID, or errContainerNotFound.
 	Inspect(ctx context.Context, container string) (containerState, error)
 	// ListLabeled reports every container, running or not, that carries
@@ -290,6 +298,38 @@ func (p podmanCLI) WatchExit(container string) (*childExit, error) {
 			exit.err = &podmanCommandError{Subcommand: "wait", Stderr: strings.TrimSpace(stderr.String()), Err: err}
 		case code != "0":
 			exit.err = fmt.Errorf("container exit status %s", code)
+		}
+		close(exit.done)
+	}()
+	return exit, nil
+}
+
+func (p podmanCLI) StartAttached(container string, stdout, stderr io.Writer) (*childExit, error) {
+	return p.attachedCommand(stdout, stderr, "start", "--attach", "--sig-proxy=false", container)
+}
+
+func (p podmanCLI) Attach(container string, stdout, stderr io.Writer) (*childExit, error) {
+	return p.attachedCommand(stdout, stderr, "attach", "--no-stdin", "--sig-proxy=false", container)
+}
+
+// attachedCommand runs podman with args, a command attached to a
+// container's output, with its stdout and stderr copied to stdout and
+// stderr, and reports its end, whose exit status is the container's.
+func (p podmanCLI) attachedCommand(stdout, stderr io.Writer, args ...string) (*childExit, error) {
+	cmd := exec.Command(p.program, args...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("podman %s: %w", strings.Join(args, " "), err)
+	}
+	exit := &childExit{done: make(chan struct{})}
+	go func() {
+		err := cmd.Wait()
+		var exitErr *exec.ExitError
+		switch {
+		case errors.As(err, &exitErr):
+			exit.err = fmt.Errorf("container exit status %d", exitErr.ExitCode())
+		case err != nil:
+			exit.err = &podmanCommandError{Subcommand: args[0], Err: err}
 		}
 		close(exit.done)
 	}()

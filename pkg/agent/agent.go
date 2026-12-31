@@ -720,6 +720,11 @@ type ManagedProcess struct {
 	// names and whose tail goes to the agent log. Empty when the executor
 	// keeps none. Set at spawn or adoption and read-only after.
 	logPath string
+	// discardedOutput is the tail of a MetalRuntime engine's Discard
+	// streams, whose last lines go to the agent log on its exit. Nil when it
+	// has none. Set at spawn, or under MetalAgent.mu at adoption before its
+	// exit watcher starts, and read-only after.
+	discardedOutput *discardedOutputTail
 }
 
 // EffectiveModelRoots returns the root paths NewMetalAgent resolves into
@@ -1151,6 +1156,7 @@ func (a *MetalAgent) Start(ctx context.Context) error {
 		}()
 	}
 
+	a.followAdoptedDiscardedOutput()
 	// Act on the exit of an adopted engine at once, as for a child (#2405).
 	a.watchAdoptedExits(ctx)
 	a.watchAdoptedContainers(ctx)

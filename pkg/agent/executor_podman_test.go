@@ -70,6 +70,20 @@ func TestPodmanRunArgs(t *testing.T) {
 	}
 }
 
+// TestPodmanCreateArgs: an engine container with a Discard stream is
+// created as podman run would start it, with the none log driver.
+func TestPodmanCreateArgs(t *testing.T) {
+	spec := containerRunSpec{Name: "c", Image: "registry.example/engine@sha256:abc", Args: []string{"--port", "8080"}}
+	run, create := podmanRunArgs(spec), podmanCreateArgs(spec)
+	if create[0] != "create" || slices.Contains(create, "--detach") || runArgValue(create, "--log-driver") != "none" {
+		t.Errorf("podman create args = %q, want create with the none log driver", create)
+	}
+	if !reflect.DeepEqual(create[1:], slices.Replace(slices.Clone(run[2:]), slices.Index(run[2:], "k8s-file"),
+		slices.Index(run[2:], "k8s-file")+1, "none")) {
+		t.Errorf("podman create args\n got %q\nwant those of run %q", create, run)
+	}
+}
+
 func TestPodmanRunArgs_NoModelNoMemoryLimit(t *testing.T) {
 	args := podmanRunArgs(containerRunSpec{Name: "c", Image: "registry.example/engine@sha256:abc"})
 	for _, flag := range []string{"--mount", "--memory", "--device"} {
@@ -357,5 +371,71 @@ func TestStopEngineContainer_StopsRemovesAndWaits(t *testing.T) {
 	}
 	if err := stopEngineContainer(context.Background(), containers, "llmkube-ns-svc", stopGracePeriod); err != nil {
 		t.Errorf("a container already gone: %v, want it stopped", err)
+	}
+}
+
+// TestMetalRuntimeStartProcess_DiscardContainerRunsAttached: a container
+// with both streams Discard is created with the none log driver and started
+// attached, its output kept only in the tail, and no log file opened.
+func TestMetalRuntimeStartProcess_DiscardContainerRunsAttached(t *testing.T) {
+	e, cfg, containers, _ := containerExecutorFixture(t)
+	discard := inferencev1alpha1.MetalRuntimeStreamDiscard
+	cfg.MetalRuntime.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{Stdout: discard, Stderr: discard}
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	args := containers.runArgs[0]
+	if args[0] != "create" || runArgValue(args, "--log-driver") != "none" {
+		t.Errorf("podman args = %q, want create with the none log driver", args)
+	}
+	calls := containers.callLog()
+	if !slices.Contains(calls, "start-attached llmkube-ns-isvc") || slices.Contains(calls, "logs llmkube-ns-isvc") {
+		t.Errorf("calls = %q, want an attached start and no podman logs", calls)
+	}
+	if proc.logPath != "" {
+		t.Errorf("process log = %q, want none", proc.logPath)
+	}
+	if logs, _ := filepath.Glob(filepath.Join(e.modelStorePath, "*.log")); len(logs) != 0 {
+		t.Errorf("log files %q, want none", logs)
+	}
+	containers.exitContainer("llmkube-ns-isvc")
+	tail := proc.discardedOutput.lastLines(processLogTailLines)
+	if tail != "output of llmkube-ns-isvc\nerrors of llmkube-ns-isvc" {
+		t.Errorf("discarded tail = %q, want the container's stdout and stderr", tail)
+	}
+}
+
+// TestMetalRuntimeStartProcess_DiscardContainerStderr: a LogFile stdout goes
+// to the log file and a Discard stderr only to the tail.
+func TestMetalRuntimeStartProcess_DiscardContainerStderr(t *testing.T) {
+	e, cfg, containers, _ := containerExecutorFixture(t)
+	cfg.MetalRuntime.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{
+		Stdout: inferencev1alpha1.MetalRuntimeStreamLogFile, Stderr: inferencev1alpha1.MetalRuntimeStreamDiscard}
+	proc, err := e.StartProcess(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("StartProcess: %v", err)
+	}
+	log, err := os.ReadFile(proc.logPath)
+	if err != nil || string(log) != "output of llmkube-ns-isvc\n" {
+		t.Errorf("log = %q, %v; want the container's stdout only", log, err)
+	}
+	containers.exitContainer("llmkube-ns-isvc")
+	if tail := proc.discardedOutput.lastLines(processLogTailLines); tail != "errors of llmkube-ns-isvc" {
+		t.Errorf("discarded tail = %q, want the container's stderr", tail)
+	}
+}
+
+// TestMetalRuntimeStartProcess_DiscardContainerExitCarriesTheTail: a
+// container that exits before it is ready fails the start with the tail of
+// its Discard stream.
+func TestMetalRuntimeStartProcess_DiscardContainerExitCarriesTheTail(t *testing.T) {
+	e, cfg, containers, _ := containerExecutorFixture(t)
+	cfg.MetalRuntime.Spec.Output = &inferencev1alpha1.MetalRuntimeOutput{
+		Stderr: inferencev1alpha1.MetalRuntimeStreamDiscard}
+	containers.exitOnRun = true
+	_, err := e.StartProcess(context.Background(), cfg)
+	if !errors.Is(err, errChildExited) || !strings.Contains(err.Error(), "errors of llmkube-ns-isvc") {
+		t.Fatalf("err = %v, want the engine's exit with its discarded stderr", err)
 	}
 }
