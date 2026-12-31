@@ -36,7 +36,8 @@
 #   - MetalNode status lists the MetalRuntimes the host can serve,
 #   - a MetalRuntime whose binary resolves into /usr/bin is refused,
 #   - a MetalRuntime that does not exist is refused,
-#   - extraArgs on a MetalRuntime service are refused with ExtraArgsRejected,
+#   - extraArgs that set the flag a MetalRuntime passes {port} with are
+#     refused with ExtraArgsRejected,
 #   - a MetalRuntime named like a built-in runtime is refused by the API server,
 #   - a route outside the common set reaches host-a's engine, whose
 #     MetalRuntime declares it in spec.routes, and is refused for host-b's,
@@ -340,14 +341,14 @@ suite_checks() {
 		'*no built-in runtime or MetalRuntime named "no-such-runtime" exists in namespace "host-a"*'
 	kubectl -n host-a delete isvc/host-a-unknown >/dev/null
 
-	suite_log "extraArgs on a MetalRuntime service are refused"
+	suite_log "extraArgs that set the MetalRuntime's port flag are refused"
 	kubectl apply -f - >/dev/null <<EOF
 apiVersion: inference.llmkube.dev/v1alpha1
 kind: InferenceService
 metadata: {name: host-a-extra, namespace: host-a}
-spec: {modelRef: host-a-model, runtime: fake, replicas: 1, extraArgs: ["--threads", "4"]}
+spec: {modelRef: host-a-model, runtime: fake, replicas: 1, extraArgs: ["--port", "1"]}
 EOF
-	refusal_is host-a host-a-extra ExtraArgsRejected "*the MetalRuntime's spec.args*"
+	refusal_is host-a host-a-extra ExtraArgsRejected "*sets --port, which MetalRuntime*"
 	kubectl -n host-a delete isvc/host-a-extra >/dev/null
 	jsonpath_is host-a isvc/host-a-svc '{.status.phase}' Ready ||
 		fail "host-a-svc is not Ready after the refused services"
