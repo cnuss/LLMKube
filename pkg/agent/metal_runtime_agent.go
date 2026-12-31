@@ -215,9 +215,9 @@ func (a *MetalAgent) probeOverridesRefusal(isvc *inferencev1alpha1.InferenceServ
 // about to start, with the probes it starts under, or refuses the start:
 // RuntimeNotAvailable when the MetalRuntime cannot run here or needs a
 // spec.contextSize the service does not set, ProbeOverrideRejected for a
-// spec.probeOverrides it cannot run, and refuseEngineImage's reasons for its
-// image. A running engine whose MetalRuntime is
-// gone is stopped first.
+// spec.probeOverrides it cannot run, refuseContainerEngine's reasons under
+// spec.executor podman, and refuseEngineImage's reasons for its image. A
+// running engine whose MetalRuntime is gone is stopped first.
 func (a *MetalAgent) metalRuntimeForStart(
 	ctx context.Context, isvc *inferencev1alpha1.InferenceService, key string, running bool,
 ) (*resolvedMetalRuntime, *metalRuntimeProbes, error) {
@@ -239,6 +239,9 @@ func (a *MetalAgent) metalRuntimeForStart(
 	}
 	if msg := a.probeOverridesRefusal(isvc); msg != "" {
 		return nil, nil, a.refuseStart(ctx, isvc, EventReasonProbeOverrideRejected, msg)
+	}
+	if err := a.refuseContainerEngine(ctx, isvc, rt); err != nil {
+		return nil, nil, err
 	}
 	if err := a.refuseEngineImage(ctx, isvc, rt); err != nil {
 		return nil, nil, err
@@ -305,8 +308,8 @@ func (a *MetalAgent) metalRuntimeProbeTarget(proc *ManagedProcess) metalRuntimeP
 
 // stopMetalRuntimeEngine stops a MetalRuntime service within its grace
 // period, as the kubelet stops a container: lifecycle.preStop first, then,
-// for a binary, SIGTERM and after what is left of the grace period (at least
-// minimumGraceAfterPreStop) SIGKILL. For a daemon, preStop unloads the model
+// for a binary or a podman container, SIGTERM and after what is left of the
+// grace period (at least minimumGraceAfterPreStop) SIGKILL. For a daemon, preStop unloads the model
 // and its failure is the stop's.
 func (a *MetalAgent) stopMetalRuntimeEngine(process *ManagedProcess) error {
 	engine := process.MetalRuntime
@@ -328,6 +331,9 @@ func (a *MetalAgent) stopMetalRuntimeEngine(process *ManagedProcess) error {
 		return nil
 	}
 	grace := max(time.Until(deadline), minimumGraceAfterPreStop)
+	if engine.Container != nil {
+		return a.stopContainerEngine(engine.Container, grace)
+	}
 	if process.Adopted {
 		if err := stopEngineGroupWithin(process.PID, process.PGID, process.StartToken, a.inspect, grace); err != nil {
 			return fmt.Errorf("failed to stop adopted engine: %w", err)

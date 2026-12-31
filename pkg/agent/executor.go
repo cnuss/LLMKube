@@ -193,6 +193,19 @@ type ExecutorConfig struct {
 	// did not size the start.
 	AdmittedMemoryBytes uint64
 
+	// Executor is the service's spec.executor, native when unset.
+	Executor string
+
+	// SpecHash and ModelWeightsDigest are the spec hash and the Model's
+	// weights digest the engine starts with, which a podman container
+	// carries as labels.
+	SpecHash           string
+	ModelWeightsDigest string
+
+	// ContainerMemoryLimitBytes is the cgroup memory limit of a spec.executor
+	// podman engine's container; 0 sets none.
+	ContainerMemoryLimitBytes uint64
+
 	// PromptMemory is the --ctx-checkpoints and --cache-ram a native
 	// llama-server chat engine is given, as admission charged them
 	// (nativePromptMemoryLimits); nil passes neither.

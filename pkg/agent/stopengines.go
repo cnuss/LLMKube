@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"syscall"
@@ -40,7 +41,10 @@ type StopEnginesConfig struct {
 	// AllowedBinaryRoots is the agent's --allowed-binary-roots, for the
 	// lifecycle.preStop of a MetalRuntime record.
 	AllowedBinaryRoots policy.Roots
-	Logger             *zap.SugaredLogger
+	// PodmanBin is the agent's --podman-bin, which stops spec.executor podman
+	// engines; empty finds podman on $PATH.
+	PodmanBin string
+	Logger    *zap.SugaredLogger
 }
 
 // RunStopEngines stops every engine recorded under <stateDir>/engines without
@@ -119,6 +123,8 @@ func stopRecordedEngine(ctx context.Context, cfg StopEnginesConfig, rec engineRe
 	case rec.MetalRuntime != nil && rec.MetalRuntime.Daemon:
 		// Unload the model; the daemon is the operator's.
 		return runRecordedPreStop(cfg, rec)
+	case rec.MetalRuntime != nil && rec.MetalRuntime.Container != nil:
+		return stopRecordedContainer(ctx, cfg, rec)
 	case rec.PID <= 0:
 		if rec.Runtime != runtimeOllama {
 			return nil
@@ -144,6 +150,22 @@ func stopRecordedEngine(ctx context.Context, cfg StopEnginesConfig, rec engineRe
 		return err
 	}
 	return nil
+}
+
+// stopRecordedContainer runs the recorded lifecycle.preStop of a container
+// engine and then stops and removes its container, within its grace period.
+func stopRecordedContainer(ctx context.Context, cfg StopEnginesConfig, rec engineRecord) error {
+	program, err := findPodman(cfg.PodmanBin, exec.LookPath)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(rec.MetalRuntime.gracePeriod())
+	if err := runRecordedPreStop(cfg, rec); err != nil {
+		cfg.Logger.Warnw("MetalRuntime engine failed its lifecycle.preStop; stopping it anyway",
+			"key", rec.Namespace+"/"+rec.Name, "error", err)
+	}
+	grace := max(time.Until(deadline), minimumGraceAfterPreStop)
+	return stopEngineContainer(ctx, podmanCLI{program: program}, rec.MetalRuntime.Container.Name, grace)
 }
 
 // runRecordedPreStop runs the recorded lifecycle.preStop of a MetalRuntime

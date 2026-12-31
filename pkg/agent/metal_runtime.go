@@ -231,6 +231,12 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	if err := validateMetalRuntimeExecutors(spec.Executors); err != nil {
 		return err
 	}
+	if err := validateMetalRuntimeDevices(spec.Devices); err != nil {
+		return err
+	}
+	if err := validateMetalRuntimeVolumes(spec.Volumes); err != nil {
+		return err
+	}
 	for i, route := range spec.Routes {
 		if err := validateMetalRuntimeRoute(route); err != nil {
 			return fmt.Errorf("spec.routes[%d]: %w", i, err)
@@ -259,16 +265,69 @@ func validateMetalRuntime(rt resolvedMetalRuntime) error {
 	return validateLifecycleHandler(lifecycleHookPreStop, rt.PreStop)
 }
 
+// metalRuntimeExecutorNames are the executors spec.executors may list.
+var metalRuntimeExecutorNames = []string{
+	inferencev1alpha1.ExecutorNative, inferencev1alpha1.ExecutorVZ, inferencev1alpha1.ExecutorPodman,
+}
+
 // validateMetalRuntimeExecutors refuses a spec.executors the CRD would: an
-// executor other than native and vz, or one listed twice.
+// executor other than native, vz and podman, or one listed twice.
 func validateMetalRuntimeExecutors(executors []string) error {
 	for i, executor := range executors {
-		if executor != inferencev1alpha1.ExecutorNative && executor != inferencev1alpha1.ExecutorVZ {
-			return fmt.Errorf("spec.executors[%d] %q must be %q or %q", i, executor,
-				inferencev1alpha1.ExecutorNative, inferencev1alpha1.ExecutorVZ)
+		if !slices.Contains(metalRuntimeExecutorNames, executor) {
+			return fmt.Errorf("spec.executors[%d] %q must be one of %s", i, executor,
+				strings.Join(metalRuntimeExecutorNames, ", "))
 		}
 		if slices.Contains(executors[:i], executor) {
 			return fmt.Errorf("spec.executors lists %q twice", executor)
+		}
+	}
+	return nil
+}
+
+// cdiDeviceNameRE matches a fully qualified CDI device name,
+// vendor/class=device, as the MetalRuntime CRD's spec.devices pattern does.
+var cdiDeviceNameRE = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_.-]*[A-Za-z0-9])?` + // vendor
+	`/[A-Za-z]([A-Za-z0-9_.-]*[A-Za-z0-9])?` + // class
+	`=[A-Za-z0-9]([A-Za-z0-9_.:-]*[A-Za-z0-9])?$`) // device
+
+// validateMetalRuntimeDevices refuses a spec.devices the CRD would: a name
+// that is not a fully qualified CDI device name, or one listed twice.
+func validateMetalRuntimeDevices(devices []string) error {
+	for i, device := range devices {
+		if !cdiDeviceNameRE.MatchString(device) {
+			return fmt.Errorf("spec.devices[%d] %q is not a fully qualified CDI device name, vendor/class=device",
+				i, device)
+		}
+		if slices.Contains(devices[:i], device) {
+			return fmt.Errorf("spec.devices lists %q twice", device)
+		}
+	}
+	return nil
+}
+
+// validateMetalRuntimeVolumes refuses a spec.volumes the CRD would: a path
+// that is not absolute and canonical or holds a comma, a containerPath of
+// /models or under it, or a containerPath listed twice.
+func validateMetalRuntimeVolumes(volumes []inferencev1alpha1.MetalRuntimeVolume) error {
+	for i, v := range volumes {
+		for _, p := range []struct{ field, value string }{
+			{"hostPath", v.HostPath}, {"containerPath", v.ContainerPath},
+		} {
+			if !path.IsAbs(p.value) || path.Clean(p.value) != p.value || strings.Contains(p.value, ",") {
+				return fmt.Errorf("spec.volumes[%d].%s %q must be an absolute, canonical path with no comma",
+					i, p.field, p.value)
+			}
+		}
+		if v.ContainerPath == "/" || v.ContainerPath == containerModelDir ||
+			strings.HasPrefix(v.ContainerPath, containerModelDir+"/") {
+			return fmt.Errorf("spec.volumes[%d].containerPath %q must not be / or %s and below, where the agent "+
+				"mounts the model", i, v.ContainerPath, containerModelDir)
+		}
+		if slices.ContainsFunc(volumes[:i], func(other inferencev1alpha1.MetalRuntimeVolume) bool {
+			return other.ContainerPath == v.ContainerPath
+		}) {
+			return fmt.Errorf("spec.volumes mounts two directories at %q", v.ContainerPath)
 		}
 	}
 	return nil

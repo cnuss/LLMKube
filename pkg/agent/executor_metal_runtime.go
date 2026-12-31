@@ -31,7 +31,9 @@ import (
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 
+	inferencev1alpha1 "github.com/defilantech/llmkube/api/v1alpha1"
 	"github.com/defilantech/llmkube/pkg/agent/ingress"
+	"github.com/defilantech/llmkube/pkg/agent/policy"
 	"github.com/defilantech/llmkube/pkg/ociimage"
 )
 
@@ -65,6 +67,10 @@ type metalRuntimeEngine struct {
 	PreStop *corev1.LifecycleHandler `json:"preStop,omitempty"`
 	// GracePeriodSeconds bounds a stop: preStop, then SIGTERM to SIGKILL.
 	GracePeriodSeconds int64 `json:"gracePeriodSeconds"`
+	// Container is the podman container of a spec.executor podman engine,
+	// which has no process of the agent's; nil for a host process and a
+	// daemon.
+	Container *engineContainer `json:"container,omitempty"`
 }
 
 // gracePeriod is GracePeriodSeconds, or stopGracePeriod when unset.
@@ -93,6 +99,15 @@ type MetalRuntimeExecutor struct {
 	// engineImages unpacks the images MetalRuntime services run; nil when
 	// the agent's state directory is not resolved.
 	engineImages *ociimage.Store
+	// containers runs spec.executor podman engines; nil when podman is not
+	// available to the agent.
+	containers containerRuntime
+	// containerStateDir labels the containers this agent runs.
+	containerStateDir string
+	// volumeRoots is --allowed-volume-roots, which every spec.volumes
+	// hostPath must resolve into, and home expands a "~" in one.
+	volumeRoots policy.Roots
+	home        string
 
 	// allocatePort picks each engine's port; a seam so tests can point the
 	// probes at a fake server.
@@ -179,6 +194,9 @@ func (e *MetalRuntimeExecutor) StartProcess(ctx context.Context, config Executor
 	}
 	if rt.isDaemon() {
 		return e.loadIntoDaemon(config, rt, engine, postStart, target)
+	}
+	if config.Executor == inferencev1alpha1.ExecutorPodman {
+		return e.startContainer(ctx, config, rt, engine, postStart, target, model)
 	}
 	return e.startBinary(ctx, config, rt, engine, postStart, target)
 }

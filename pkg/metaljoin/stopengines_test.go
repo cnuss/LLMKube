@@ -38,6 +38,8 @@ func TestStopEnginesArgs(t *testing.T) {
 			[]string{StopEnginesCommand, "--kubeconfig", "/default", "--namespace", "team", "--state-dir", "/s"}},
 		{"allowed binary roots", []string{"--allowed-binary-roots=/usr/bin"},
 			[]string{StopEnginesCommand, "--kubeconfig", "/default", "--allowed-binary-roots", "/usr/bin"}},
+		{"podman", []string{"--podman-bin", "/opt/podman/bin/podman"},
+			[]string{StopEnginesCommand, "--kubeconfig", "/default", "--podman-bin", "/opt/podman/bin/podman"}},
 		{"the last one wins, as in the agent", []string{"--state-dir", "/first", "--state-dir=/last"},
 			[]string{StopEnginesCommand, "--kubeconfig", "/default", "--state-dir", "/last"}},
 	} {

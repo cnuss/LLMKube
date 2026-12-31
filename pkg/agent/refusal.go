@@ -53,6 +53,8 @@ const (
 	EventReasonDeviceInUse                   = inferencev1alpha1.ReasonDeviceInUse
 	EventReasonProbeOverrideRejected         = inferencev1alpha1.ReasonProbeOverrideRejected
 	EventReasonExecutorNotAvailable          = inferencev1alpha1.ReasonExecutorNotAvailable
+	EventReasonDeviceNotAvailable            = inferencev1alpha1.ReasonDeviceNotAvailable
+	EventReasonVolumeNotAllowed              = inferencev1alpha1.ReasonVolumeNotAllowed
 	EventReasonMetalRuntimeNeedsImage        = inferencev1alpha1.ReasonMetalRuntimeNeedsImage
 	EventReasonExecutorNotSupportedByRuntime = inferencev1alpha1.ReasonExecutorNotSupportedByRuntime
 	EventReasonImagePlatformNotAvailable     = inferencev1alpha1.ReasonImagePlatformNotAvailable
@@ -157,6 +159,14 @@ func (a *MetalAgent) handleStartProcessError(
 	var imageErr *VMImageRefusedError
 	if errors.As(startErr, &imageErr) {
 		return a.refuseStart(ctx, isvc, EventReasonExecutorNotAvailable, imageErr.Error())
+	}
+	var deviceErr *ContainerDeviceNotAvailableError
+	if errors.As(startErr, &deviceErr) {
+		return a.refuseStart(ctx, isvc, EventReasonDeviceNotAvailable, deviceErr.Error())
+	}
+	var volumeErr *VolumeNotAllowedError
+	if errors.As(startErr, &volumeErr) {
+		return a.refuseStart(ctx, isvc, EventReasonVolumeNotAllowed, volumeErr.Error())
 	}
 	var slotErr *ModelCacheEntryNotRegularError
 	if errors.As(startErr, &slotErr) {

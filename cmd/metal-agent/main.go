@@ -103,6 +103,8 @@ type AgentConfig struct {
 	PowermetricsBin           string
 	AllowedModelRoots         string
 	AllowedBinaryRoots        string
+	AllowedVolumeRoots        string
+	PodmanBin                 string
 	AllowedDownloadHosts      string
 	MaxDownloadSize           string
 	DownloadFreeSpaceHeadroom string
@@ -818,6 +820,17 @@ func mustParseAllowedBinaryRoots(cfg *AgentConfig, logger *zap.SugaredLogger) po
 	return roots
 }
 
+// mustParseAllowedVolumeRoots is agent.ParseAllowedVolumeRoots of
+// --allowed-volume-roots, exiting on an invalid entry.
+func mustParseAllowedVolumeRoots(cfg *AgentConfig, logger *zap.SugaredLogger) policy.Roots {
+	roots, err := agent.ParseAllowedVolumeRoots(splitCSV(cfg.AllowedVolumeRoots))
+	if err != nil {
+		logger.Errorw("invalid --allowed-volume-roots", "error", err)
+		os.Exit(1)
+	}
+	return roots
+}
+
 // exitForVersionOrConfig prints the version and exits for --version, and
 // applies the --config file, exiting when it cannot.
 func exitForVersionOrConfig(showVersion bool, configFile string) {
@@ -980,6 +993,12 @@ func main() {
 		"Comma-separated absolute directories inside the default-refused system directories that MetalRuntime "+
 			"binaries and exec probe binaries may also resolve into (symlinks followed), e.g. /usr/bin for an "+
 			"engine installed by the system package manager. Default: none.")
+	flag.StringVar(&cfg.AllowedVolumeRoots, "allowed-volume-roots", "",
+		"Comma-separated absolute directories that a MetalRuntime's spec.volumes hostPath must resolve into "+
+			"(symlinks followed) for a spec.executor podman engine to mount it. Default: none.")
+	flag.StringVar(&cfg.PodmanBin, "podman-bin", "",
+		"Path to the podman that runs spec.executor podman engines, rootless as the agent's user (Linux only). "+
+			"Default: podman on the agent's $PATH.")
 	flag.StringVar(&cfg.AllowedDownloadHosts, "allowed-download-hosts", "",
 		"Comma-separated hostnames or CIDRs the agent may download models from even though they "+
 			"resolve to a private, loopback or link-local address, e.g. a LAN MinIO. Default: none.")
@@ -1067,6 +1086,7 @@ func main() {
 		os.Exit(1)
 	}
 	allowedBinaryRoots := mustParseAllowedBinaryRoots(cfg, logger)
+	allowedVolumeRoots := mustParseAllowedVolumeRoots(cfg, logger)
 
 	engineEnvPassthrough, err := parseEngineEnvPassthrough(cfg.EngineEnvPassthrough)
 	if err != nil {
@@ -1233,6 +1253,8 @@ func main() {
 		MemoryPreemptionEnabled:   cfg.MemoryPreemptionEnabled,
 		AllowedModelRoots:         allowedModelRoots,
 		AllowedBinaryRoots:        allowedBinaryRoots,
+		AllowedVolumeRoots:        allowedVolumeRoots,
+		PodmanBin:                 cfg.PodmanBin,
 		AllowedDownloadHosts:      splitCSV(cfg.AllowedDownloadHosts),
 		MaxDownloadBytes:          maxDownloadBytes,
 		DownloadFreeSpaceHeadroom: downloadFreeSpaceHeadroom,
