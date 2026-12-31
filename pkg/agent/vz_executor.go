@@ -338,12 +338,25 @@ func (a *MetalAgent) vmGPUWindowRefusal(isvc *inferencev1alpha1.InferenceService
 // an agent started without --enable-experimental-vz.
 const vzExperimentalRefusal = "spec.executor vz is experimental: start the metal-agent with --enable-experimental-vz"
 
+// vzPreflightRefusal is why a service with spec.executor vz is refused by
+// an agent whose vz preflight failed with failures.
+func vzPreflightRefusal(failures []string) string {
+	return "spec.executor vz is unavailable on this host: the metal-agent's vz preflight failed: " +
+		strings.Join(failures, "; ")
+}
+
 // buildVMExecutor registers the VM executor when --enable-experimental-vz is
-// set and this agent carries the guest kernel (internal/vz), and otherwise
-// records why the vz executor is unavailable.
+// set, the vz preflight passes and this agent carries the guest kernel
+// (internal/vz), and otherwise records why the vz executor is unavailable.
+// Without the flag it runs no preflight probe.
 func (a *MetalAgent) buildVMExecutor() {
 	if !a.config.EnableExperimentalVZ {
 		a.vmUnavailable = vzExperimentalRefusal
+		return
+	}
+	if failures := vz.PreflightFailures(a.vzPreflightProbes); len(failures) > 0 {
+		a.vmUnavailable = vzPreflightRefusal(failures)
+		a.logger.Warnw("vz executor unavailable: the vz preflight failed", "failedChecks", failures)
 		return
 	}
 	kernel, err := a.guestKernel()

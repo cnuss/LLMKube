@@ -184,6 +184,9 @@ func runMacJoin(ctx context.Context, host metalHost, p metaljoin.Payload, opts *
 	if err := requireLlamaServer(plan, missingLlama, log); err != nil {
 		return err
 	}
+	if err := checkAgentVZPreflight(ctx, host, svc.agentBin, plan, log); err != nil {
+		return err
+	}
 	ports, err := metalAgentPorts(plan.extras)
 	if err != nil {
 		return err

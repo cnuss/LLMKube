@@ -19,9 +19,14 @@ sees it as a `MetalNode` object and as the Services the agent registers.
 The agent also starts on Linux, experimentally; see
 [Linux Host Agent](/docs/guides/linux-host-agent).
 
-To run an engine's container image in a Linux VM with the Mac's GPU attached
-instead of as a native process, see
-[The vz Executor on Metal](/docs/guides/macos-vz-executor).
+The agent runs every engine as a native process unless a service sets
+`spec.executor: vz` and the agent is started with `--enable-experimental-vz`.
+Then it runs the engine's container image in a Linux VM with the Mac's GPU
+attached, once a preflight at agent start finds macOS 27 or later, a
+supported Virtualization.framework, the virtualization entitlement and the
+VM payload in the agent binary. A failed preflight leaves vz off and names
+the failed checks in the agent's log and the service's status; see
+[The vz Executor on Metal](/docs/guides/macos-vz-executor#the-preflight).
 
 The path, in order:
 

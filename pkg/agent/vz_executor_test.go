@@ -551,21 +551,101 @@ func TestBuildVMExecutor_RequiresExperimentalFlag(t *testing.T) {
 	}
 }
 
+// passingVZPreflightProbes are probes of a host and binary that pass every
+// vz preflight check.
+func passingVZPreflightProbes() vz.PreflightProbes {
+	return vz.PreflightProbes{
+		Platform:                func() string { return vz.RequiredPlatform },
+		MacOSProductVersion:     func() (string, error) { return "27.0", nil },
+		VirtualizationSupported: func() (bool, error) { return true, nil },
+		VirtualizationEntitled:  func() (bool, error) { return true, nil },
+		MissingPayload:          func() error { return nil },
+	}
+}
+
 // TestBuildVMExecutor_WithoutEmbeddedKernel is the stub build (no
 // llmkube_vm_embed tag), which every test binary is: no executor, and the
 // refusal says the agent was built without the guest kernel and init.
 func TestBuildVMExecutor_WithoutEmbeddedKernel(t *testing.T) {
 	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: t.TempDir(), EnableExperimentalVZ: true})
+	a.vzPreflightProbes = passingVZPreflightProbes()
+	a.vzPreflightProbes.MissingPayload = vz.MissingEmbeddedPayload
 	a.buildVMExecutor()
-	if a.vmExecutor != nil || a.vzExecutorRefusal(runtimeLlamaCPP) != vz.ErrNotEmbedded.Error() {
+	want := vzPreflightRefusal([]string{"VM payload: " + vz.ErrNotEmbedded.Error()})
+	if a.vmExecutor != nil || a.vzExecutorRefusal(runtimeLlamaCPP) != want {
+		t.Fatalf("executor %v, refusal %q; want none and %q", a.vmExecutor, a.vzExecutorRefusal(runtimeLlamaCPP), want)
+	}
+}
+
+// TestBuildVMExecutor_PreflightFailureRefusesVZOnly: a failed preflight
+// leaves no VM executor, and a spec.executor vz service is refused with
+// ExecutorNotAvailable naming every failed check while a native one starts.
+func TestBuildVMExecutor_PreflightFailureRefusesVZOnly(t *testing.T) {
+	isvc := vmISVC()
+	native := refusalISVC("native")
+	a, llama, _ := refusalFixture(t, MetalAgentConfig{StateDir: t.TempDir(), EnableExperimentalVZ: true},
+		isvc, native, refusalModel())
+	a.vzPreflightProbes = passingVZPreflightProbes()
+	a.vzPreflightProbes.MacOSProductVersion = func() (string, error) { return "26.6.1", nil }
+	a.vzPreflightProbes.VirtualizationEntitled = func() (bool, error) { return false, nil }
+	a.guestKernel = func() (*vz.EmbeddedFile, error) {
+		t.Error("the guest kernel was read after a failed preflight")
+		return nil, vz.ErrNotEmbedded
+	}
+	a.buildVMExecutor()
+	if a.vmExecutor != nil {
+		t.Fatalf("executor %v after a failed preflight, want none", a.vmExecutor)
+	}
+
+	err := a.ensureProcess(context.Background(), isvc)
+	if err == nil || !strings.Contains(err.Error(), EventReasonExecutorNotAvailable) {
+		t.Fatalf("ensureProcess error = %v, want %s", err, EventReasonExecutorNotAvailable)
+	}
+	got := &inferencev1alpha1.InferenceService{}
+	if gErr := a.config.K8sClient.Get(context.Background(),
+		types.NamespacedName{Name: "svc", Namespace: "default"}, got); gErr != nil {
+		t.Fatalf("get InferenceService: %v", gErr)
+	}
+	for _, want := range []string{"vz preflight failed", "macOS version: 26.6.1, not 27 or later",
+		"virtualization entitlement: the agent binary is not signed with " + vz.VirtualizationEntitlement} {
+		if got.Status.SchedulingStatus != EventReasonExecutorNotAvailable ||
+			!strings.Contains(got.Status.SchedulingMessage, want) {
+			t.Errorf("status = %q %q, want %s naming %q", got.Status.SchedulingStatus,
+				got.Status.SchedulingMessage, EventReasonExecutorNotAvailable, want)
+		}
+	}
+
+	if err := a.ensureProcess(context.Background(), native); err != nil {
+		t.Fatalf("ensureProcess(native): %v", err)
+	}
+	if llama.starts != 1 {
+		t.Errorf("native starts = %d, want 1: a failed vz preflight leaves native engines served", llama.starts)
+	}
+}
+
+// TestBuildVMExecutor_FlagOffRunsNoPreflightProbe: without
+// --enable-experimental-vz no probe runs, so no framework is loaded.
+func TestBuildVMExecutor_FlagOffRunsNoPreflightProbe(t *testing.T) {
+	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: t.TempDir()})
+	probeRan := func(name string) { t.Errorf("the %s probe ran without --enable-experimental-vz", name) }
+	a.vzPreflightProbes = vz.PreflightProbes{
+		Platform:                func() string { probeRan("platform"); return vz.RequiredPlatform },
+		MacOSProductVersion:     func() (string, error) { probeRan("macOS version"); return "27.0", nil },
+		VirtualizationSupported: func() (bool, error) { probeRan("Virtualization.framework"); return true, nil },
+		VirtualizationEntitled:  func() (bool, error) { probeRan("entitlement"); return true, nil },
+		MissingPayload:          func() error { probeRan("payload"); return nil },
+	}
+	a.buildVMExecutor()
+	if a.vmExecutor != nil || a.vzExecutorRefusal(runtimeLlamaCPP) != vzExperimentalRefusal {
 		t.Fatalf("executor %v, refusal %q; want none and %q", a.vmExecutor, a.vzExecutorRefusal(runtimeLlamaCPP),
-			vz.ErrNotEmbedded)
+			vzExperimentalRefusal)
 	}
 }
 
 func TestBuildVMExecutor_WithEmbeddedKernel(t *testing.T) {
 	stateDir := t.TempDir()
 	a, _, _ := refusalFixture(t, MetalAgentConfig{StateDir: stateDir, EnableExperimentalVZ: true})
+	a.vzPreflightProbes = passingVZPreflightProbes()
 	command, kernel := fakeVMCommand(t, "exec sleep 60\n")
 	a.guestKernel = func() (*vz.EmbeddedFile, error) { return kernel, nil }
 	a.vmCommand = func() (string, error) { return command, nil }

@@ -23,3 +23,6 @@ func GuestKernel() (*EmbeddedFile, error) { return nil, ErrNotEmbedded }
 
 // EmbeddedAPIRPayload is the API Remoting pair this agent carries.
 func EmbeddedAPIRPayload() (*APIRPayload, error) { return nil, ErrNotEmbedded }
+
+// MissingEmbeddedPayload is ErrNotEmbedded: this build carries no payload.
+func MissingEmbeddedPayload() error { return ErrNotEmbedded }

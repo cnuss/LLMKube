@@ -51,3 +51,9 @@ func TestEmbeddedAPIRPayloadIsThePinnedBuild(t *testing.T) {
 		t.Errorf("guest files = %q", got)
 	}
 }
+
+func TestMissingEmbeddedPayload_EmbedBuildCarriesItAll(t *testing.T) {
+	if err := MissingEmbeddedPayload(); err != nil {
+		t.Fatalf("MissingEmbeddedPayload() = %v, want nil in the llmkube_vm_embed build", err)
+	}
+}

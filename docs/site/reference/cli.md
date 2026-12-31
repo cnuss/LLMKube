@@ -1043,7 +1043,9 @@ that the ports the agent binds (--port 9090 and --client-port 9999 on
 also removes com.apple.quarantine from an agent binary Gatekeeper accepts as
 notarized, and refuses one it does not accept: a quarantined agent that
 launchd starts with nobody at the screen waits for a prompt nobody can
-answer.
+answer. When the agent gets --enable-experimental-vz, join runs the agent
+binary's vz-preflight and refuses while this Mac or that binary cannot run
+spec.executor vz.
 
 A missing llama-server stops join only for an explicit --llama-server or
 the llama.cpp runtime, the agent's default. With another runtime, such as

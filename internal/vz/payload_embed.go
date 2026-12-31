@@ -20,6 +20,7 @@ package vz
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
 	"path"
 	"strings"
@@ -54,6 +55,31 @@ func EmbeddedAPIRPayload() (*APIRPayload, error) {
 		return nil, err
 	}
 	return NewAPIRPayload(buildRecord, hostLibraries, guestFiles)
+}
+
+// MissingEmbeddedPayload is nil when this agent carries the guest kernel,
+// the guest init and both API Remoting halves with their build record, and
+// otherwise says which it lacks.
+func MissingEmbeddedPayload() error {
+	switch {
+	case len(guestKernelGzip) == 0:
+		return fmt.Errorf("the embedded guest kernel is empty: %w", ErrNotEmbedded)
+	case len(guestInitGzip) == 0:
+		return fmt.Errorf("the embedded guest init is empty: %w", ErrNotEmbedded)
+	}
+	if _, err := apirPayloadFiles.ReadFile("payload/apir/llama-cpp-build.json"); err != nil {
+		return fmt.Errorf("the embedded API Remoting build record: %w", err)
+	}
+	for _, dir := range []string{"payload/apir/host", "payload/apir/guest"} {
+		entries, err := apirPayloadFiles.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("the embedded API Remoting files: %w", err)
+		}
+		if len(entries) == 0 {
+			return fmt.Errorf("the embedded %s is empty: %w", dir, ErrNotEmbedded)
+		}
+	}
+	return nil
 }
 
 // embeddedFilesIn is every NAME.gz in dir as NAME.

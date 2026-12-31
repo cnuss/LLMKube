@@ -818,6 +818,8 @@ func runSubcommand(args []string) (int, bool) {
 		return runProbeCommand(args[2:], os.Stderr), true
 	case vz.Command:
 		return vz.Main(args[2:]), true
+	case metaljoin.VZPreflightCommand:
+		return runVZPreflightCommand(args[2:], vz.HostPreflightProbes(), os.Stdout, os.Stderr), true
 	}
 	return 0, false
 }
@@ -1036,7 +1038,8 @@ func main() {
 			"may still sleep on battery, on lid close or when asked to.")
 	flag.BoolVar(&cfg.EnableExperimentalVZ, "enable-experimental-vz", false,
 		"Run InferenceServices with spec.executor vz in a Linux VM with the Mac's Metal GPU (experimental; "+
-			"Apple silicon, macOS 27 or later). Off, they are refused.")
+			"Apple silicon, macOS 27 or later). On, a preflight at start checks the Mac and this binary, and a "+
+			"failed check leaves vz off (see llmkube-metal-agent vz-preflight). Off, they are refused.")
 	flag.BoolVar(&cfg.AllowUnsafeExtraArgs, "allow-unsafe-extra-args", false,
 		"Relax the extraArgs policy (unknown flags, stray tokens, refused non-listener flags, path checks, "+
 			"vllm-swift code-loading) for hosts whose InferenceService authors are fully trusted; flags that "+

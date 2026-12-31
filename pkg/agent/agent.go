@@ -422,6 +422,10 @@ type MetalAgent struct {
 	// containerCgroupRoot is the cgroup v2 mount containers' memory is read
 	// under; empty means defaultCgroupRoot.
 	containerCgroupRoot string
+	// vzPreflightProbes read the host and this binary for the vz preflight,
+	// which buildVMExecutor runs only with --enable-experimental-vz; a seam
+	// so tests pass or fail each check.
+	vzPreflightProbes vz.PreflightProbes
 	// guestKernel returns the VM guest kernel this agent carries
 	// (vz.GuestKernel); a seam so tests carry a fake one.
 	guestKernel func() (*vz.EmbeddedFile, error)
@@ -883,6 +887,7 @@ func NewMetalAgent(config MetalAgentConfig) *MetalAgent {
 		relayNotAdoptedSent: make(map[string]bool),
 		digestMismatches:    newDigestMismatchMemo(),
 		binaryRules:         newBinaryRules(goruntime.GOOS, config.AllowedBinaryRoots),
+		vzPreflightProbes:   vz.HostPreflightProbes(),
 		guestKernel:         vz.GuestKernel,
 		apirPayload:         vz.EmbeddedAPIRPayload,
 		vmCommand:           agentExecutable,

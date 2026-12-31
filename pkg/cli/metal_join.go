@@ -402,7 +402,9 @@ that the ports the agent binds (--port 9090 and --client-port 9999 on
 also removes com.apple.quarantine from an agent binary Gatekeeper accepts as
 notarized, and refuses one it does not accept: a quarantined agent that
 launchd starts with nobody at the screen waits for a prompt nobody can
-answer.
+answer. When the agent gets --enable-experimental-vz, join runs the agent
+binary's vz-preflight and refuses while this Mac or that binary cannot run
+spec.executor vz.
 
 A missing llama-server stops join only for an explicit --llama-server or
 the llama.cpp runtime, the agent's default. With another runtime, such as
@@ -704,6 +706,59 @@ func planRuntime(plan metalJoinArgPlan) string {
 		}
 	}
 	return rt
+}
+
+// planEnablesVZ reports whether the agent gets --enable-experimental-vz from
+// plan.
+func planEnablesVZ(plan metalJoinArgPlan) bool {
+	enabled := false
+	for _, a := range plan.extras {
+		if a.name == "enable-experimental-vz" {
+			enabled = !a.hasValue
+			if a.hasValue {
+				enabled, _ = strconv.ParseBool(a.value)
+			}
+		}
+	}
+	return enabled
+}
+
+// checkAgentVZPreflight runs the vz preflight of the agent binary agentBin on
+// this Mac when plan enables vz, and refuses with the checks that failed.
+// An agent binary without the vz-preflight subcommand is only noted: it
+// offers vz without a preflight.
+func checkAgentVZPreflight(ctx context.Context, host metalHost, agentBin string, plan metalJoinArgPlan,
+	log io.Writer) error {
+	if !planEnablesVZ(plan) {
+		return nil
+	}
+	supported, err := agentHasVZPreflight(agentBin)
+	if err != nil {
+		return fmt.Errorf("read the agent binary %s: %w", agentBin, err)
+	}
+	if !supported {
+		_, _ = fmt.Fprintf(log, "%s has no %s, so join did not check that this Mac can run spec.executor vz\n",
+			agentBin, metaljoin.VZPreflightCommand)
+		return nil
+	}
+	var failedChecks bytes.Buffer
+	if err := host.runAgent(ctx, agentBin, []string{metaljoin.VZPreflightCommand}, log, &failedChecks); err != nil {
+		return fmt.Errorf("--enable-experimental-vz: %s %s failed (%v), so the agent would not offer spec.executor "+
+			"vz:\n%sdrop the flag, or fix these and join again. The join string has not been used",
+			agentBin, metaljoin.VZPreflightCommand, err, failedChecks.String())
+	}
+	return nil
+}
+
+// agentHasVZPreflight reports whether the agent binary at path has the
+// vz-preflight subcommand, without running it: an agent from before it parses
+// the word as a stray argument and starts serving.
+func agentHasVZPreflight(path string) (bool, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Contains(raw, []byte(metaljoin.VZPreflightCommand)), nil
 }
 
 // firstExecutable returns the absolute path of the first candidate that is
