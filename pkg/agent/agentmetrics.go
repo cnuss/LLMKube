@@ -128,6 +128,14 @@ var (
 		[]string{"name", "namespace"},
 	)
 
+	vmGuestBalloonBytes = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "llmkube_metal_agent_vm_guest_balloon_bytes",
+			Help: "Guest memory a spec.executor vz engine's memory balloon holds for the host, in bytes.",
+		},
+		[]string{"name", "namespace"},
+	)
+
 	vmGuestEngineRSSBytes = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "llmkube_metal_agent_vm_guest_engine_rss_bytes",
@@ -302,6 +310,7 @@ var AgentCollectors = []prometheus.Collector{
 	vmGuestMemoryTotalBytes,
 	vmGuestMemoryAvailableBytes,
 	vmGuestEngineRSSBytes,
+	vmGuestBalloonBytes,
 	memoryPressureLevelGauge,
 	evictionsTotal,
 	engineRecordErrorsTotal,

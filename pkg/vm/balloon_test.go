@@ -23,59 +23,124 @@ import (
 	"github.com/defilantech/llmkube/pkg/vm/guestrun"
 )
 
-func TestBalloonPolicyShrinksSlowlyAndGrowsAtOnce(t *testing.T) {
-	const mib, gib = uint64(1 << 20), uint64(1 << 30)
-	started := time.Unix(1767100000, 0)
-	p := newBalloonPolicy(4*gib, 256*mib, started)
-	// A guest using 512 MiB of 4 GiB keeps 512 MiB plus its 512 MiB margin.
-	idle := func(total uint64) guestrun.GuestMemory {
-		return guestrun.GuestMemory{TotalBytes: total, AvailableBytes: total - 512*mib}
-	}
-	if _, changed, _ := p.next(idle(4*gib), started.Add(5*time.Second)); changed {
-		t.Fatal("the balloon shrank before the first interval")
-	}
-	now := started.Add(balloonShrinkInterval)
-	target, changed, shrink := p.next(idle(4*gib), now)
-	if !changed || !shrink || target != 4*gib-balloonShrinkStepBytes {
-		t.Fatalf("first shrink = %d MiB (changed %t, shrink %t), want one %d MiB step", target/mib, changed, shrink,
-			balloonShrinkStepBytes/mib)
-	}
-	if _, changed, _ := p.next(idle(target), now.Add(time.Second)); changed {
-		t.Error("the balloon shrank twice inside one interval")
-	}
-	for range 20 {
-		now = now.Add(balloonShrinkInterval)
-		target, _, _ = p.next(idle(target), now)
-	}
-	if target != 1*gib {
-		t.Errorf("settled target = %d MiB, want the 512 MiB used plus the 512 MiB margin", target/mib)
-	}
+const testMiB = uint64(1 << 20)
 
-	// The guest now uses 700 MiB of the 1 GiB it kept, still with 324 MiB
-	// available: it gets the margin back twice over what it uses, at once.
-	grown := guestrun.GuestMemory{TotalBytes: target, AvailableBytes: 324 * mib}
-	target, changed, shrink = p.next(grown, now.Add(time.Second))
-	if !changed || shrink || target != 700*mib+2*512*mib {
-		t.Errorf("a growing guest's target = %d MiB (changed %t, shrink %t), want an immediate %d MiB",
-			target/mib, changed, shrink, 700+1024)
+// balloonGuest is the mmm6 9B's guest: a 3872 MiB VM whose kernel reports
+// MemTotal 3702 MiB whatever the balloon holds (deflate-on-OOM), and takes
+// in a new target lagReports reports after it is set.
+type balloonGuest struct {
+	usedBytes  uint64
+	balloon    uint64
+	pending    []uint64
+	lagReports int
+}
+
+func (g *balloonGuest) report() guestrun.GuestMemory {
+	const memTotal = 3702 * testMiB
+	available := uint64(0)
+	if memTotal > g.usedBytes+g.balloon {
+		available = memTotal - g.usedBytes - g.balloon
 	}
-	pressed := guestrun.GuestMemory{TotalBytes: target, AvailableBytes: 100 * mib}
-	if target, _, _ = p.next(pressed, now.Add(2*time.Second)); target != 4*gib {
-		t.Errorf("a guest with 100 MiB available got a %d MiB target, want the VM's whole 4 GiB at once",
-			target/mib)
+	return guestrun.GuestMemory{TotalBytes: memTotal, AvailableBytes: available, BalloonBytes: g.balloon}
+}
+
+// advance applies a target set lagReports reports ago.
+func (g *balloonGuest) advance(configured, target uint64) {
+	g.pending = append(g.pending, configured-target)
+	if len(g.pending) > g.lagReports {
+		g.balloon, g.pending = g.pending[0], g.pending[1:]
+	}
+}
+
+// runBalloon drives p with g's reports every 5 s for duration and returns
+// the targets it set.
+func runBalloon(p *balloonPolicy, g *balloonGuest, start time.Time, duration time.Duration) (targets []uint64) {
+	for at := start; at.Before(start.Add(duration)); at = at.Add(guestrun.MemoryReportInterval) {
+		target, changed, _ := p.next(g.report(), at)
+		if changed {
+			targets = append(targets, target)
+		}
+		g.advance(p.configuredBytes, target)
+	}
+	return targets
+}
+
+// TestBalloonPolicyConvergesWhileIdle replays the oscillation the mmm6 9B
+// showed, where every shrink raised what MemTotal minus MemAvailable called
+// used and the target jumped back up: an idle guest's target must only
+// fall, then hold, with a step and the margin still available.
+func TestBalloonPolicyConvergesWhileIdle(t *testing.T) {
+	for _, lag := range []int{1, 2, 4} {
+		started := time.Unix(1767100000, 0)
+		p := newBalloonPolicy(3872*testMiB, 256*testMiB, started)
+		guest := &balloonGuest{usedBytes: 3702*testMiB - 1743*testMiB, lagReports: lag}
+		targets := runBalloon(p, guest, started, 10*time.Minute)
+		for i := 1; i < len(targets); i++ {
+			if targets[i] >= targets[i-1] {
+				t.Fatalf("lag %d: idle targets %v rose at step %d", lag, mibs(targets), i)
+			}
+		}
+		held := runBalloon(p, guest, started.Add(10*time.Minute), 5*time.Minute)
+		if len(held) != 0 {
+			t.Errorf("lag %d: an idle guest's target kept moving after converging: %v", lag, mibs(held))
+		}
+		available := guest.report().AvailableBytes
+		if available < balloonMinimumMarginBytes || available >= balloonMinimumMarginBytes+balloonShrinkStepBytes {
+			t.Errorf("lag %d: settled with %d MiB available, want the %d MiB margin and less than a step more",
+				lag, available/testMiB, balloonMinimumMarginBytes/testMiB)
+		}
+		if len(targets) != 4 {
+			t.Errorf("lag %d: idle targets %v, want four steps of 256 MiB from 1743 MiB available", lag, mibs(targets))
+		}
+	}
+}
+
+// TestBalloonPolicyGivesMemoryBackUnderLoad: a settled guest that suddenly
+// needs memory gets the whole VM's back in the next report.
+func TestBalloonPolicyGivesMemoryBackUnderLoad(t *testing.T) {
+	started := time.Unix(1767100000, 0)
+	p := newBalloonPolicy(3872*testMiB, 256*testMiB, started)
+	guest := &balloonGuest{usedBytes: 3702*testMiB - 1743*testMiB, lagReports: 1}
+	runBalloon(p, guest, started, 10*time.Minute)
+	guest.usedBytes += 1000 * testMiB
+	target, changed, shrink := p.next(guest.report(), started.Add(10*time.Minute))
+	if !changed || shrink || target != 3872*testMiB {
+		t.Errorf("under load the target = %d MiB (changed %t, shrink %t), want the VM's whole 3872 MiB at once",
+			target/testMiB, changed, shrink)
+	}
+}
+
+// TestBalloonPolicyWaitsForTheGuest: no second shrink while the balloon has
+// not taken in the first.
+func TestBalloonPolicyWaitsForTheGuest(t *testing.T) {
+	started := time.Unix(1767100000, 0)
+	p := newBalloonPolicy(3872*testMiB, 256*testMiB, started)
+	idle := guestrun.GuestMemory{TotalBytes: 3702 * testMiB, AvailableBytes: 1743 * testMiB}
+	if _, changed, shrink := p.next(idle, started.Add(balloonShrinkInterval)); !changed || !shrink {
+		t.Fatal("an idle guest with 1743 MiB available was not shrunk")
+	}
+	if _, changed, _ := p.next(idle, started.Add(3*balloonShrinkInterval)); changed {
+		t.Error("the balloon shrank again before the guest's report showed the first step taken in")
 	}
 }
 
 func TestBalloonPolicyKeepsVZFloorAndGranularity(t *testing.T) {
-	const mib = uint64(1 << 20)
-	p := newBalloonPolicy(2048*mib, 1024*mib, time.Unix(0, 0))
-	if got := p.clamp(100*mib + 12345); got != 1024*mib {
+	p := newBalloonPolicy(2048*testMiB, 1024*testMiB, time.Unix(0, 0))
+	if got := p.clamp(100*testMiB + 12345); got != 1024*testMiB {
 		t.Errorf("clamp under the floor = %d, want VZ's minimum", got)
 	}
-	if got := p.clamp(1500*mib + 12345); got != 1500*mib {
+	if got := p.clamp(1500*testMiB + 12345); got != 1500*testMiB {
 		t.Errorf("clamp = %d, want it rounded down to whole MiB", got)
 	}
-	if got := p.clamp(9000 * mib); got != 2048*mib {
+	if got := p.clamp(9000 * testMiB); got != 2048*testMiB {
 		t.Errorf("clamp over the ceiling = %d, want the VM's memory", got)
 	}
+}
+
+func mibs(bytes []uint64) []uint64 {
+	out := make([]uint64, len(bytes))
+	for i, b := range bytes {
+		out[i] = b / testMiB
+	}
+	return out
 }
