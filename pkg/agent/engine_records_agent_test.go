@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -193,6 +194,7 @@ func TestStopEngines_RecordFollowsStopOutcome(t *testing.T) {
 		{"stopped", nil, false},
 		{"stop failed", errors.New("signal refused"), true},
 		{"killed after grace", &KilledAfterGraceError{PID: 1}, false},
+		{"still present after SIGKILL", fmt.Errorf("process 1: %w for 5s", errStillPresentAfterKill), true},
 		{"already gone", errProcessAlreadyGone, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1236,3 +1237,34 @@ func TestEnsureProcess_SpecChangeToMemoizedMismatchRefusedWithoutDownload(t *tes
 // TestMetalAgentRefusalReasons_CoversEveryAgentRefusalReason (a structural
 // AST scan, not a hand-maintained table) lives in
 // refusal_reasons_scan_test.go.
+
+// A spec-change respawn whose old engine is still present after SIGKILL
+// starts nothing: the stop counts as failed, and the service is requeued, so
+// the next poll retries the start instead of leaving the service down until
+// its next change.
+func TestEnsureProcess_SpecChangeEngineStillPresentAfterKillStartsNothing(t *testing.T) {
+	isvc := refusalISVC("svc")
+	a, ex, _ := refusalFixture(t, MetalAgentConfig{}, isvc, refusalModel())
+	a.watcher = a.newWatcher()
+	respawnFixtureProcess(a)
+	ex.stopErr = fmt.Errorf("process 1111: %w for 5s", errStillPresentAfterKill)
+
+	err := a.ensureProcess(context.Background(), isvc)
+	if !errors.Is(err, errStopFailed) {
+		t.Fatalf("ensureProcess = %v, want a failed stop (errStopFailed)", err)
+	}
+	if ex.starts != 0 {
+		t.Fatalf("starts = %d, want 0 while the old engine is still present", ex.starts)
+	}
+	if !a.watcher.takeRequeue("default/svc") {
+		t.Fatal("service not requeued: its start would wait for its next spec change")
+	}
+
+	ex.stopErr = nil
+	if err := a.ensureProcess(context.Background(), isvc); err != nil {
+		t.Fatalf("ensureProcess on the requeued retry: %v", err)
+	}
+	if ex.starts != 1 {
+		t.Fatalf("starts after the retry = %d, want 1", ex.starts)
+	}
+}

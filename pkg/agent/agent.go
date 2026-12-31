@@ -1681,6 +1681,9 @@ func (a *MetalAgent) fetchModelThenStopStale(
 			"oldModelWeightsDigest", existing.ModelWeightsDigest, "newModelWeightsDigest", modelWeightsDigest(model),
 			"oldEngineImageDigest", existing.EngineImageDigest)
 		if err := a.teardownProcess(ctx, key); err != nil {
+			// The old engine has left the process table, so no watch event
+			// starts the new one unless the service is delivered again.
+			a.requeue(key)
 			return nil, fmt.Errorf("failed to stop process before respawn: %w", err)
 		}
 	}
@@ -2052,8 +2055,9 @@ func (a *MetalAgent) runtimeExecutor(
 var errStopFailed = errors.New("process may still be running after teardown")
 
 // engineStopped reports whether a stop error still means the engine is not
-// running: it was SIGKILLed after ignoring SIGTERM for the grace period, or
-// it was already gone when the stop ran (#2091).
+// running: it was SIGKILLed after ignoring SIGTERM for the grace period and is
+// gone, or it was already gone when the stop ran (#2091). An engine still
+// present after SIGKILL (errStillPresentAfterKill) is not stopped.
 func engineStopped(err error) bool {
 	var killed *KilledAfterGraceError
 	return errors.As(err, &killed) || errors.Is(err, errProcessAlreadyGone)

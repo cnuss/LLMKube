@@ -21,6 +21,9 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"strings"
 )
 
 // errProcessExitWatchUnsupported reports a platform without a process exit
@@ -30,4 +33,19 @@ var errProcessExitWatchUnsupported = errors.New("watching a non-child process fo
 
 func watchProcessExit(context.Context, int) (*childExit, error) {
 	return nil, errProcessExitWatchUnsupported
+}
+
+// processIsZombie reports whether pid is a zombie or dead: state Z or X in
+// /proc/<pid>/stat. Without /proc, or for a PID it cannot read, it reports
+// false.
+func processIsZombie(pid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	// The command name (field 2) is parenthesized and may contain spaces; the
+	// state (field 3) is the first field after the last ")".
+	s := string(data)
+	fields := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
 }

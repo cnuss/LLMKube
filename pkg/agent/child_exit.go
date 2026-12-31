@@ -46,9 +46,9 @@ const processLogTailBytes = 64 << 10
 var errChildExited = errors.New("process exited before becoming healthy")
 
 // KilledAfterGraceError reports that a child ignored SIGTERM for the whole
-// grace period and was SIGKILLed. The engine is stopped: a teardown that
-// ends in this error completed, so the eviction path must not treat it as a
-// stop failure (#2091).
+// grace period, was SIGKILLed, and is gone (awaitKilledProcess). The engine is
+// stopped: a teardown that ends in this error completed, so the eviction path
+// must not treat it as a stop failure (#2091).
 type KilledAfterGraceError struct{ PID int }
 
 func (e *KilledAfterGraceError) Error() string {
@@ -63,6 +63,20 @@ var errProcessAlreadyGone = errors.New("process already gone")
 // stopGracePeriod is how long a child may ignore SIGTERM before it is
 // SIGKILLed. A var so tests can shorten it; mirrors helpProbeTimeout.
 var stopGracePeriod = 10 * time.Second
+
+// killWaitPeriod is how long a stop waits after SIGKILL for the process, or
+// its group, to be gone. A var so tests can shorten it.
+var killWaitPeriod = 5 * time.Second
+
+// errStillPresentAfterKill reports a process, or a process group, still
+// present killWaitPeriod after SIGKILL: one in uninterruptible sleep in a
+// driver holds its memory and device file descriptors, so engineStopped does
+// not count it as stopped.
+var errStillPresentAfterKill = errors.New("still present after SIGKILL")
+
+// processIsZombieFn reports whether pid is a zombie; a var so tests can script
+// the kernel's answer.
+var processIsZombieFn = processIsZombie
 
 // stopPollInterval is how often a stop checks that a PID it cannot wait on,
 // or the rest of a process group, has exited. A var so tests can pin the
@@ -137,7 +151,7 @@ func stopEngineGroupWithin(pid, pgid int, token string, inspect processInspector
 		return err
 	}
 	_ = killFn(-pgid, syscall.SIGKILL)
-	return &KilledAfterGraceError{PID: pid}
+	return awaitKilledGroup(pid, pgid, time.Now().Add(killWaitPeriod), killFn)
 }
 
 // verifyEngineGroup proves the living, identified engine pid is in process
@@ -196,7 +210,7 @@ func stopLegacyEngine(pid int, token string, inspect processInspector) error {
 		return err
 	}
 	_ = killFn(pid, syscall.SIGKILL)
-	return &KilledAfterGraceError{PID: pid}
+	return awaitKilledProcess(pid, killFn)
 }
 
 // drainProcessGroup finishes a group stop whose leader is gone. A member may
@@ -217,7 +231,43 @@ func drainProcessGroup(pid, pgid int, deadline time.Time, kill signalFunc) error
 		sleepUntil(deadline, stopPollInterval)
 	}
 	_ = kill(-pgid, syscall.SIGKILL)
-	return &KilledAfterGraceError{PID: pid}
+	return awaitKilledGroup(pid, pgid, time.Now().Add(killWaitPeriod), kill)
+}
+
+// awaitKilledProcess waits, up to killWaitPeriod, for pid to be gone after
+// SIGKILL, and returns *KilledAfterGraceError once it is. Gone is ESRCH, or a
+// zombie: an exited process whose memory and file descriptors the kernel has
+// freed, left for a parent that is not the agent to reap. A process still
+// present at the bound returns an error wrapping errStillPresentAfterKill.
+func awaitKilledProcess(pid int, kill signalFunc) error {
+	deadline := time.Now().Add(killWaitPeriod)
+	for {
+		if errors.Is(kill(pid, 0), syscall.ESRCH) || processIsZombieFn(pid) {
+			return &KilledAfterGraceError{PID: pid}
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("process %d: %w for %s", pid, errStillPresentAfterKill, killWaitPeriod)
+		}
+		sleepUntil(deadline, stopPollInterval)
+	}
+}
+
+// awaitKilledGroup waits, until deadline, for process group pgid, led by pid,
+// to be empty after SIGKILL, and returns *KilledAfterGraceError once it is.
+// Empty is ESRCH, or EPERM, macOS's answer for a group holding only zombies.
+// A group with members at deadline returns an error wrapping
+// errStillPresentAfterKill.
+func awaitKilledGroup(pid, pgid int, deadline time.Time, kill signalFunc) error {
+	for {
+		err := kill(-pgid, 0)
+		if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
+			return &KilledAfterGraceError{PID: pid}
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("process group %d: %w for %s", pgid, errStillPresentAfterKill, killWaitPeriod)
+		}
+		sleepUntil(deadline, stopPollInterval)
+	}
 }
 
 // sleepUntil sleeps for poll, or less when deadline comes first.
@@ -478,7 +528,7 @@ func (t *childTracker) stopChildWithin(pid int, grace time.Duration) error {
 		time.Sleep(stopPollInterval)
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
-	return &KilledAfterGraceError{PID: pid}
+	return awaitKilledProcess(pid, syscall.Kill)
 }
 
 // stopTrackedChild stops a child this executor spawned. Its reaper owns the
@@ -488,7 +538,15 @@ func (t *childTracker) stopChildWithin(pid int, grace time.Duration) error {
 // before it is SIGKILLed, since a member that ignores SIGTERM would otherwise
 // outlive the agent unrecorded.
 func (t *childTracker) stopTrackedChild(pid int, exit *childExit, grace time.Duration) error {
-	defer t.untrackChild(pid)
+	defer func() {
+		// A child still running stays tracked, so a later stop waits on its
+		// reaper instead of signalling a PID the kernel may reuse.
+		select {
+		case <-exit.done:
+			t.untrackChild(pid)
+		default:
+		}
+	}()
 
 	select {
 	case <-exit.done:
@@ -512,13 +570,30 @@ func (t *childTracker) stopTrackedChild(pid int, exit *childExit, grace time.Dur
 	select {
 	case <-time.After(grace):
 		_ = syscall.Kill(target, syscall.SIGKILL)
-		return &KilledAfterGraceError{PID: pid}
+		return awaitKilledChild(pid, exit)
 	case <-exit.done:
 	}
 	if !exit.group {
 		return nil
 	}
 	return drainProcessGroup(pid, pid, deadline, syscall.Kill)
+}
+
+// awaitKilledChild waits, up to killWaitPeriod, for the reaper of a SIGKILLed
+// tracked child, then for the rest of its process group when it leads one, and
+// returns *KilledAfterGraceError once both are gone. A child or group still
+// present at the bound returns an error wrapping errStillPresentAfterKill.
+func awaitKilledChild(pid int, exit *childExit) error {
+	deadline := time.Now().Add(killWaitPeriod)
+	select {
+	case <-exit.done:
+	case <-time.After(killWaitPeriod):
+		return fmt.Errorf("process %d: %w for %s", pid, errStillPresentAfterKill, killWaitPeriod)
+	}
+	if !exit.group {
+		return &KilledAfterGraceError{PID: pid}
+	}
+	return awaitKilledGroup(pid, pid, deadline, syscall.Kill)
 }
 
 // waitForChildHealthy polls http://127.0.0.1:<port>/health until it returns
