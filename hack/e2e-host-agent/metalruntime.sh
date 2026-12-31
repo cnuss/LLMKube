@@ -103,7 +103,7 @@ spec:
   args: [serve, --model, "{modelPath}", --host, "{bindHost}", --port, "{port}",
     --served-model, "{servedModel}", --loading, 5s]
   startupProbe:
-    tcpSocket: {}
+    tcpSocket: {port: engine}
     periodSeconds: 1
     failureThreshold: 120
   readinessProbe:
@@ -123,11 +123,11 @@ spec:
   routes:
     - {method: POST, path: /v1/systemone}
   startupProbe:
-    httpGet: {path: /health}
+    httpGet: {path: /health, port: engine}
     periodSeconds: 1
     failureThreshold: 120
   readinessProbe:
-    httpGet: {path: /ready}
+    httpGet: {path: /ready, port: engine}
     periodSeconds: 2
     failureThreshold: 2
   memory: {modelFileFraction: "0.5"}
@@ -320,7 +320,7 @@ suite_checks() {
 
 	suite_log "editing a MetalRuntime restarts the service that runs it"
 	starts=$(engine_starts host-b)
-	kubectl -n host-b patch metalruntime/fake --type merge -p '{"spec":{"env":{"E2E_EDIT":"1"}}}' >/dev/null
+	kubectl -n host-b patch metalruntime/fake --type merge -p '{"spec":{"env":[{"name":"E2E_EDIT","value":"1"}]}}' >/dev/null
 	wait_for "host-b-svc restarted" 120 engine_starts_exceed host-b "$starts"
 	wait_for "InferenceService host-b/host-b-svc Ready" 120 jsonpath_is host-b isvc/host-b-svc '{.status.phase}' Ready
 	reply=$(chat host-b) || fail "chat with host-b-svc failed after its MetalRuntime was edited: $reply"

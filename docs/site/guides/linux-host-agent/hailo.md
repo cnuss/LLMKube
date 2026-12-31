@@ -228,8 +228,8 @@ spec:
   routes:
     - {method: POST, path: /v1/systemone}
   memory: {residentBytes: 1536Mi}     # about 1.2 GB resident
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 60}
-  readinessProbe: {httpGet: {path: /health}}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 2, failureThreshold: 60}
+  readinessProbe: {httpGet: {path: /health, port: engine}}
 ---
 apiVersion: inference.llmkube.dev/v1alpha1
 kind: Model
@@ -354,14 +354,18 @@ metadata: {name: laya-hailo10h, namespace: pi5}
 spec:
   args: [--model, "{modelPath}", --host, "{bindHost}", --port, "{port}"]
   devices: [hailo.ai/hailo10h=0]
-  env: {HOME: /tmp}
+  env:
+    - {name: HOME, value: /tmp}
   volumes:
-    - {hostPath: /home/pi/.local/share/laya, containerPath: /tmp/.local/share/laya}
+    - name: laya
+      hostPath: {path: /home/pi/.local/share/laya, type: Directory}
+  volumeMounts:
+    - {name: laya, mountPath: /tmp/.local/share/laya}
   routes:
     - {method: POST, path: /v1/systemone}
   memory: {residentBytes: 1536Mi}
-  startupProbe: {httpGet: {path: /health}, periodSeconds: 2, failureThreshold: 60}
-  readinessProbe: {httpGet: {path: /health}}
+  startupProbe: {httpGet: {path: /health, port: engine}, periodSeconds: 2, failureThreshold: 60}
+  readinessProbe: {httpGet: {path: /health, port: engine}}
 ---
 apiVersion: inference.llmkube.dev/v1alpha1
 kind: Model
@@ -387,8 +391,11 @@ spec:
   `env` points `HOME` at the container's tmpfs `/tmp`.
 - **laya's history.** laya keeps its history, which holds the labels, under
   `$HOME/.local/share/laya`. The volume mounts the host's
-  `/home/pi/.local/share/laya` there, so it survives restarts and stays where
-  laya kept it as a host process. Start the agent with
+  `/home/pi/.local/share/laya` there, writable, so it survives restarts and
+  stays where laya kept it as a host process. `type: Directory` makes the
+  directory a precondition: if it is missing, or the agent's user cannot
+  write to it, the start is refused with `VolumeNotAvailable` and laya does
+  not run with an empty history. Start the agent with
   `--allowed-volume-roots /home/pi/.local/share/laya` (with `llmkube metal
   join`, `--agent-arg=--allowed-volume-roots=/home/pi/.local/share/laya`), or
   the start is refused with `VolumeNotAllowed`.
